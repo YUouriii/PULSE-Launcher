@@ -163,11 +163,14 @@ pub(super) fn first_person(s: &mut State) {
 
 type Rival = (usize, &'static Setting, Pick);
 
-/// Reflex and Anti-Lag 2 are never on together: what the other one of the
-/// two has to be in the file once option `o` is `to`, if that is not there
-/// yet. `Err`, with the reason shown, where the environment holds the other
-/// one on.
-fn latency_rival_after(s: &mut State, o: usize, to: Pick) -> Result<Option<Rival>, ()> {
+/// Reflex and Anti-Lag 2 are never on together where `anti_lag_here`: what
+/// the other one of the two has to be in the file once option `o` is `to`,
+/// if that is not there yet. `Err`, with the reason shown, where the
+/// environment holds the other one on.
+fn latency_rival_after(s: &mut State, o: usize, to: Pick, anti_lag_here: bool) -> Result<Option<Rival>, ()> {
+    if !anti_lag_here {
+        return Ok(None);
+    }
     let def = s.opts[o].def;
     let Some(target) = latency_rival(def.target) else { return Ok(None) };
     let Some(r) = s.opts.iter().position(|x| x.def.target == target) else { return Ok(None) };
@@ -194,6 +197,10 @@ fn latency_rival_after(s: &mut State, o: usize, to: Pick) -> Result<Option<Rival
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
+    change_where(s, o, to, larp_gpu::antilag::here());
+}
+
+pub(super) fn change_where(s: &mut State, o: usize, to: Pick, anti_lag_here: bool) {
     let opt = &mut s.opts[o];
     if opt.env.is_some() || to.is_some_and(|i| hidden(opt.def, i)) {
         return;
@@ -205,7 +212,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         }
         return;
     }
-    let Ok(rival) = latency_rival_after(s, o, to) else { return };
+    let Ok(rival) = latency_rival_after(s, o, to, anti_lag_here) else { return };
     let opt = &mut s.opts[o];
     let (was, def) = (opt.text(opt.wanted), opt.def);
     let text = |def: &Setting, to: Pick| to.map_or("default", |i| def.choices[i].text);

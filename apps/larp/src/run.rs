@@ -322,6 +322,7 @@ pub fn run(
     if let Some(launch) = evidence {
         launch.device_ready()?;
     }
+    larp_hle::settings::card_known();
     crate::translate::activate_startup_journal(temp.with_file_name("crashes.log"))?;
     apply_denoiser_patches(&hash, image.base(), rr_at_start);
     crate::hooks::view_pool_free(&hash, image.base());

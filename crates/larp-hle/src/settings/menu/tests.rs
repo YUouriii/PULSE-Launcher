@@ -1,7 +1,7 @@
 use super::*;
 use crate::modules::gameinput::mnk;
 use crate::settings::{QUEUED, file, state};
-use change::change;
+use change::{change, change_where};
 use input::{poll, poll_with_pad_ids};
 use larp_game::settings::{Target as OptionTarget, When};
 use larp_overlay::{Point, settings::{Control, Row}};
@@ -1052,6 +1052,7 @@ fn reflex_and_anti_lag_are_never_on_together() {
         s.path = path.clone();
         s.file = file::File::parse(contents);
         s.opts = crate::settings::options(&s.path, &s.file);
+        crate::settings::settle_latency(&mut s.opts);
         s
     };
     let at = |s: &State, target| s.opts.iter().position(|o| o.def.target == target).unwrap();
@@ -1075,7 +1076,7 @@ fn reflex_and_anti_lag_are_never_on_together() {
         (anti_lag, Some(1), (false, true)),
         (anti_lag, None, (false, false)),
     ] {
-        change(&mut s, o, to);
+        change_where(&mut s, o, to, true);
         assert_eq!(both(&s), expected);
         assert_eq!(reread(), expected);
     }
@@ -1086,7 +1087,7 @@ fn reflex_and_anti_lag_are_never_on_together() {
     for contents in ["[picture]\nanti_lag = on\n", "[picture]\nreflex = boost\nanti_lag = on\n"] {
         let mut s = open(contents);
         assert_eq!(both(&s), (false, true));
-        change(&mut s, anti_lag, Some(0));
+        change_where(&mut s, anti_lag, Some(0), true);
         assert_eq!(both(&s), (false, false));
         assert_eq!(reread(), (false, false));
     }
@@ -1098,11 +1099,20 @@ fn reflex_and_anti_lag_are_never_on_together() {
     s.opts[anti_lag].running = Some(1);
     crate::settings::settle_latency(&mut s.opts);
     assert_eq!(both(&s), (true, false));
-    change(&mut s, anti_lag, Some(1));
+    change_where(&mut s, anti_lag, Some(1), true);
     assert_eq!(both(&s), (true, false));
     assert!(s.menu.status.as_ref().is_some_and(|status| status.problem));
     s.opts[anti_lag].env = Some(("1".into(), 1.0));
     crate::settings::settle_latency(&mut s.opts);
     assert_eq!(both(&s), (false, true));
+
+    // Where Anti-Lag 2 cannot be, switching it on leaves Reflex alone.
+    let mut s = open("[picture]\n");
+    change_where(&mut s, anti_lag, Some(1), false);
+    assert_eq!(both(&s), (true, true));
+    assert_eq!(reread(), (true, true));
+    assert!(s.menu.status.as_ref().is_some_and(|status| !status.problem));
+    change_where(&mut s, reflex, Some(2), false);
+    assert_eq!(both(&s), (true, true));
     std::fs::remove_file(&path).unwrap();
 }

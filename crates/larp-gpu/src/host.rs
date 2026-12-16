@@ -224,6 +224,8 @@ pub(crate) struct Host {
     pub(crate) device: ID3D12Device,
     /// The host queues, by `crate::queues::GRAPHICS` and `COMPUTE`.
     queues: [ID3D12CommandQueue; 2],
+    /// The swap chain's own queue, if it has one (`crate::presentqueue`).
+    pub(crate) present_queue: Option<ID3D12CommandQueue>,
     /// Each queue's fence, signalled behind what goes to it.
     fences: [ID3D12Fence; 2],
     /// The last value signalled on each queue's fence, behind the
@@ -3122,6 +3124,7 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         })?;
         let copy_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
         let tiles_fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE)?;
+        let present_queue = crate::presentqueue::make(&device);
         let event = CreateEventW(None, false, false, None)?;
         let rtv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
         let dsv_size = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
@@ -3146,6 +3149,7 @@ fn create(usage: HostUse) -> Result<Host, DeviceFailure> {
         Ok(Host {
             device,
             queues: [queue, compute],
+            present_queue,
             fences: [fence, compute_fence],
             submitted: Mutex::new([0; 2]),
             signalled: [const { std::sync::atomic::AtomicU64::new(0) }; 2],
@@ -17924,7 +17928,10 @@ fn swap_format(format: DXGI_FORMAT) -> Option<DXGI_FORMAT> {
 const BUFFERS: u32 = 2;
 
 fn buffers() -> u32 {
-    if !crate::xefg::on() && crate::streamline::active() {
+    if crate::presentqueue::on() {
+        // One on the screen, one on its way there and one to copy into.
+        3
+    } else if !crate::xefg::on() && crate::streamline::active() {
         crate::streamline::buffers()
     } else {
         BUFFERS
@@ -18052,6 +18059,9 @@ struct Presenter {
     /// present in the air, and the submission it last flew as (it is used
     /// again once that one has finished).
     ahead: Vec<(HostList, u64)>,
+    /// With a present queue: where a frame is put together before it is
+    /// copied into the swap chain's buffer there.
+    staging: Option<crate::presentqueue::Staging>,
     hwnd: HWND,
     meter: Meter,
 }
@@ -18819,6 +18829,9 @@ impl Host {
             invalidate_target_views();
             crate::dlssfg::before_resize();
             crate::framewarp::before_resize();
+            if let Some(staging) = p.staging.as_mut() {
+                staging.wait();
+            }
             // SAFETY: no back buffer is held; every submission was waited for.
             let resized = unsafe {
                 p.swap_chain
@@ -18882,6 +18895,15 @@ impl Host {
             let index = p.swap_chain.GetCurrentBackBufferIndex();
             let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
+            };
+            // With a present queue the graphics queue writes a texture of
+            // ours in the buffer's place, copied into the buffer below.
+            let (staged, back) = match p.staging.as_mut() {
+                Some(staging) => {
+                    let (slot, texture) = staging.texture(width, height, format)?;
+                    (Some((slot, back)), texture)
+                }
+                None => (None, back),
             };
             // Sent ahead ([`late`]) unless the frame is to be
             // read back at once (a saved or listed frame): then a list of
@@ -18988,7 +19010,8 @@ impl Host {
                 .flatten();
             // This presenter always submits the list below before another
             // present can use the panel. Frame generation can still cancel.
-            let overlay = if crate::overlay::shown() {
+            // With a present queue the panels go on there (`Staging::show`).
+            let overlay = if staged.is_none() && crate::overlay::shown() {
                 if state != D3D12_RESOURCE_STATE_RENDER_TARGET {
                     to(&mut state, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 }
@@ -19037,6 +19060,13 @@ impl Host {
                 let called = std::time::Instant::now();
                 #[cfg(windows)]
                 leave_dxgi_fullscreen(&p.swap_chain);
+                if let Some((slot, buffer)) = &staged
+                    && let Some(staging) = p.staging.as_mut()
+                    && !staging.show(self, &self.queues[crate::queues::GRAPHICS], *slot, buffer)
+                {
+                    // Nothing was put into the buffer: the last picture stays.
+                    return None;
+                }
                 if xefg {
                     crate::xefg::before_present();
                 }
@@ -19149,7 +19179,7 @@ impl Host {
                 intel
             } else {
                 factory
-                    .CreateSwapChainForHwnd(&self.queues[crate::queues::GRAPHICS], hwnd, &desc, None, None)?
+                    .CreateSwapChainForHwnd(self.present_queue.as_ref().unwrap_or(&self.queues[crate::queues::GRAPHICS]), hwnd, &desc, None, None)?
                     .cast::<IDXGISwapChain3>()?
             };
             crate::hdr::apply_swap_chain(&swap_chain, format);
@@ -19200,6 +19230,10 @@ impl Host {
             }
             let copy = self.new_list()?;
             copy.close();
+            let staging = match &self.present_queue {
+                Some(queue) => Some(crate::presentqueue::Staging::new(&self.device, queue)?),
+                None => None,
+            };
             tracing::info!(
                 width,
                 height,
@@ -19217,6 +19251,7 @@ impl Host {
                 format,
                 copy,
                 ahead: Vec::new(),
+                staging,
                 hwnd,
                 meter: Meter::new(),
             })

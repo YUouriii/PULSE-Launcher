@@ -1405,6 +1405,8 @@ fn pace_now(api: &Api) -> (Option<u64>, bool) {
 /// The title's update thread is about to run a game tick: the driver's
 /// sleep, then the simulation of a new frame begins.
 pub fn tick_begin() {
+    crate::antilag::tick_start();
+    crate::latency::tick_begin();
     let Some(api) = api() else { return };
     let (activation, sleeps) = match api {
         Backend::Streamline => (frames().tick_activation(), sl_sleep_now()),
@@ -1437,6 +1439,7 @@ pub fn tick_begin() {
 
 /// The game tick [`tick_begin`] opened has returned.
 pub fn tick_end() {
+    crate::latency::tick_end();
     // A tick begun with the mode on and ended after a change has nothing
     // left: the change forgot it.
     let Some(api) = api() else { return };
@@ -1447,6 +1450,7 @@ pub fn tick_end() {
 /// for the render thread. Outside a tick (the title's start and end) and at
 /// a tick's second flip, nothing.
 pub fn frame_built() {
+    crate::latency::frame_built();
     if ACTIVE.load(Relaxed) {
         frames().built();
     }
@@ -1457,6 +1461,7 @@ pub fn frame_built() {
 /// origin event. A record that has its token is shown again with no origin
 /// event; its present takes a number of its own.
 pub fn frame_posted(token: u64) {
+    crate::latency::frame_posted(token);
     // With the mode off nothing is built or posted (a change forgets both).
     if ACTIVE.load(Relaxed) {
         frames().posted(token, number);
@@ -1466,6 +1471,7 @@ pub fn frame_posted(token: u64) {
 /// The title's submit thread begins a frame at the origin event: the oldest
 /// posted one, or with none posted one of its own.
 pub(crate) fn submit_begin() {
+    crate::latency::submit_begin();
     let Some(api) = api() else { return };
     frames().submit_begun(number, &mut |frame, kind| mark(api, frame, kind));
 }
@@ -1478,6 +1484,7 @@ pub(crate) fn submit_end_before_pace() {
 
 /// Publish the frame for Streamline and Frame Warp before preparing the picture.
 pub(crate) fn present_prepare() -> u64 {
+    crate::latency::present_begin();
     let Some(api) = api() else { return 0 };
     let mut frames = frames();
     let frame = frames.present_prepare(number, &mut |frame, kind| mark(api, frame, kind));

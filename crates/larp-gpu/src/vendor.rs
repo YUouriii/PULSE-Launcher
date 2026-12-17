@@ -358,6 +358,12 @@ pub(crate) fn vram_model_uncompacted_pool(arch: &str, observed_vendor: Option<u3
     arch.starts_with("rdna") || observed_vendor == Some(AMD)
 }
 
+/// Whether the host's card is a Radeon on native Windows (false until the
+/// host is selected).
+pub(crate) fn native_radeon_host() -> bool {
+    HOST.get().is_some_and(|policy| policy.vendor == Vendor::Amd && !policy.translator.wine)
+}
+
 fn publish_translator_facts(policy: &HostPolicy, wave: Option<u32>, null_slot: Option<u32>) {
     emit::set_host_nvidia(policy.vendor == Vendor::Nvidia);
     emit::set_host_amd(policy.vendor == Vendor::Amd);

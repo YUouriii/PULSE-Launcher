@@ -123,14 +123,8 @@ fn try_request_pressure_retrim(
 
 /// Wakes the idle DXCache trimmer after startup when physical RAM drops
 /// under [`LOW_RAM_RETRIM_BYTES`], rate-limited to once per cooldown.
-/// Called by `heaps::second` under `ram_pressure` hysteresis; checking
-/// [`LOW_RAM_RETRIM_BYTES`] avoids re-trimming DXCache on commit-only pressure.
-///
-/// Returns whether it asked for a pass: `crate::ram` gives that pass a head
-/// start over what the layer would have to make again.
-pub(crate) fn on_low_ram(headroom: Option<(u64, u64)>) -> bool {
+pub(crate) fn on_low_ram(headroom: Option<(u64, u64)>) {
     if let Some(worker) = WORKER.get()
-        && last_mapped_mb() != 0
         && try_request_pressure_retrim(
             crate::pipeline::recovering_preloads(),
             headroom,
@@ -140,9 +134,7 @@ pub(crate) fn on_low_ram(headroom: Option<(u64, u64)>) -> bool {
         && request_retrim(false)
     {
         worker.unpark();
-        return true;
     }
-    false
 }
 
 fn take_retrim(look: Option<u32>) -> bool {
@@ -861,10 +853,7 @@ fn run(schedule: Schedule, mut adaptive: bool) {
             0
         };
         let earlier = done.len();
-        let in_ram = crate::ram::process().0;
         let skipped = if trim { trim_views(done, &fresh, retrim, take_out) } else { 0 };
-        // Close enough for the log: the title goes on faulting pages in.
-        crate::ram::gave(crate::ram::Source::DriverCache, in_ram.saturating_sub(crate::ram::process().0));
         // A fresh cache may first reach full size after the startup probe.
         state.publish_warm();
         let trimmed = trim && (!fresh.is_empty() || retrim && earlier != 0);

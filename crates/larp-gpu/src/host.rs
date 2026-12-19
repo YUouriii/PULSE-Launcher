@@ -18683,6 +18683,7 @@ impl Meter {
             self.intervals_line();
             crate::submitahead::line(frames);
             crate::reflex::line();
+            crate::antilag::line();
             #[cfg(feature = "diagnostics")]
             crate::descriptor::makings_line();
             #[cfg(feature = "diagnostics")]
@@ -19177,6 +19178,12 @@ impl Host {
                     crate::xefg::before_present();
                 }
                 let (sync_interval, flags) = present_params();
+                if !xefg && crate::dlssfg::running() == Some(crate::dlssfg::Generator::Fsr) {
+                    // A frame nothing was generated to.
+                    crate::antilag::end_rendering();
+                    crate::antilag::before_flip(false);
+                }
+                crate::latency::shown(crate::latency::presenting());
                 let reflex_frame = crate::reflex::presenting_frame();
                 let present_t0 = std::time::Instant::now();
                 crate::reflex::present_call_begin(reflex_frame);

@@ -1488,6 +1488,8 @@ struct Due {
     ready: u64,
     /// The time from one picture to the next.
     step: Duration,
+    /// The title's frame's tick ([`crate::latency`]).
+    tick: u64,
 }
 
 /// What [`pacer`] does next for the line.
@@ -1539,6 +1541,8 @@ struct Presenting {
     sets: Vec<Arc<Pictures>>,
     /// When the last picture of the line was shown.
     last_shown: Option<Instant>,
+    /// The tick of the title's last frame ([`crate::latency`]).
+    tick: u64,
     /// The last frame's camera, if the frame before this one was generated to.
     earlier: Option<View>,
     /// The next evaluation starts anew: the frame before it was not given
@@ -1587,6 +1591,7 @@ impl Presenting {
             line: VecDeque::new(),
             sets: Vec::new(),
             last_shown: None,
+            tick: 0,
             earlier: None,
             anew: true,
             failures: 0,
@@ -1726,12 +1731,21 @@ impl Presenting {
     /// list of ours, with the planes over it, then presented.
     fn show(&mut self, host: &Host, shown: Shown, mark_reflex: bool) -> Show {
         let Some(pictures) = self.pictures.clone() else { return Show::NotSubmitted };
-        self.show_of(host, &pictures, shown, self.sent, mark_reflex)
+        self.show_of(host, &pictures, shown, self.sent, self.tick, mark_reflex)
     }
 
     /// [`Presenting::show`] for a picture of `pictures`, which our fence's
-    /// value `ready` is behind.
-    fn show_of(&mut self, host: &Host, pictures: &Arc<Pictures>, shown: Shown, ready: u64, mark_reflex: bool) -> Show {
+    /// value `ready` is behind, of the title's frame of `tick`.
+    #[allow(clippy::too_many_arguments)]
+    fn show_of(
+        &mut self,
+        host: &Host,
+        pictures: &Arc<Pictures>,
+        shown: Shown,
+        ready: u64,
+        tick: u64,
+        mark_reflex: bool,
+    ) -> Show {
         let source = match shown {
             Shown::Kept => &pictures.kept,
             Shown::Generated(i) => &pictures.generated[i],
@@ -1787,7 +1801,7 @@ impl Presenting {
                 return Show::NotSubmitted;
             }
             apart.hold(Box::new((pictures.clone(), panel.map(|panel| panel.submitted()))));
-            return self.present(shown, mark_reflex);
+            return self.present(shown, tick, mark_reflex);
         }
         let ran = self.run_if(host, record, |cadence| shown == Shown::Kept || cadence.permit(Instant::now(), false));
         if !ran {
@@ -1796,13 +1810,17 @@ impl Presenting {
         if let Some(panel) = panel {
             self.retire(Box::new(panel.submitted()));
         }
-        self.present(shown, mark_reflex)
+        self.present(shown, tick, mark_reflex)
     }
 
     /// Presents the swap chain's current buffer, filled by a list of ours.
-    fn present(&self, shown: Shown, mark_reflex: bool) -> Show {
+    fn present(&self, shown: Shown, tick: u64, mark_reflex: bool) -> Show {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let (sync_interval, flags) = crate::host::present_params();
+        crate::antilag::before_flip(matches!(shown, Shown::Generated(_)));
+        if shown == Shown::Kept {
+            crate::latency::shown(tick);
+        }
         let reflex_frame = reflex_present_frame(mark_reflex, crate::reflex::presenting_frame());
         crate::reflex::present_call_begin(reflex_frame);
         let entered = Instant::now();
@@ -1898,7 +1916,7 @@ impl Presenting {
                 }
                 Shown::Kept => {
                     LATE.fetch_add(1, Relaxed);
-                    self.show_of(host, &due.pictures, due.shown, due.ready, false);
+                    self.show_of(host, &due.pictures, due.shown, due.ready, due.tick, false);
                     self.last_shown = Some(Instant::now());
                 }
             }
@@ -1920,7 +1938,7 @@ impl Presenting {
     fn show_next(&mut self, host: &Host) {
         let Some(due) = self.line.pop_front() else { return };
         self.last_shown = Some(Instant::now());
-        self.show_of(host, &due.pictures, due.shown, due.ready, false);
+        self.show_of(host, &due.pictures, due.shown, due.ready, due.tick, false);
     }
 
     /// Puts a frame's pictures in line. Where the line has grown too long,
@@ -1928,7 +1946,7 @@ impl Presenting {
     fn put_in_line(&mut self, pictures: &Arc<Pictures>, each: u32, interval: Duration) {
         let (ready, step) = (self.sent, interval / (each + 1));
         for shown in (0..each as usize).map(Shown::Generated).chain([Shown::Kept]) {
-            self.line.push_back(Due { pictures: pictures.clone(), shown, ready, step });
+            self.line.push_back(Due { pictures: pictures.clone(), shown, ready, step, tick: self.tick });
         }
         while self.line.len() > MOST_IN_LINE
             && let Some(oldest) = self.line.iter().position(|due| due.shown != Shown::Kept)
@@ -2321,6 +2339,8 @@ pub(crate) fn present(
         p.reset_cadence();
     }
     p.window = (window, format);
+    // After what waited of the frame before was shown.
+    p.tick = crate::latency::presenting();
     TITLE_FRAMES.fetch_add(1, Relaxed);
     let step = p.cadence.arrive(arrival, focused_window(swap_chain));
     let inputs = take_submitted();
@@ -2494,6 +2514,7 @@ pub(crate) fn present(
         give_up(generator, format_args!("a list of ours did not run"));
         return aside(p, failed);
     }
+    crate::antilag::end_rendering();
     if feature.is_none() || failure.is_some() {
         failed.fetch_add(1, Relaxed);
         if let Some(why) = failure {
@@ -2513,7 +2534,7 @@ pub(crate) fn present(
         if p.apart.is_some() {
             p.cut();
             p.flush_line(host);
-            p.show_of(host, &pictures, Shown::Kept, p.sent, true);
+            p.show_of(host, &pictures, Shown::Kept, p.sent, p.tick, true);
             p.last_shown = Some(Instant::now());
             return true;
         }

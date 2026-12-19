@@ -2,7 +2,7 @@
 //! as the file, independent of the display order and the currently visible rows.
 
 use super::*;
-use crate::settings::{Pick, QUEUED, draw_scale_value, ours, save_choice, scaled_default};
+use crate::settings::{Pick, QUEUED, draw_scale_value, latency_on, latency_rival, off, ours, parse, save_choice, save_choices, scaled_default};
 use larp_game::settings::{Setting, Target, When};
 use larp_overlay::settings::Control;
 
@@ -161,9 +161,46 @@ pub(super) fn first_person(s: &mut State) {
     }
 }
 
+type Rival = (usize, &'static Setting, Pick);
+
+/// Reflex and Anti-Lag 2 are never on together where `anti_lag_here`: what
+/// the other one of the two has to be in the file once option `o` is `to`,
+/// if that is not there yet. `Err`, with the reason shown, where the
+/// environment holds the other one on.
+fn latency_rival_after(s: &mut State, o: usize, to: Pick, anti_lag_here: bool) -> Result<Option<Rival>, ()> {
+    if !anti_lag_here {
+        return Ok(None);
+    }
+    let def = s.opts[o].def;
+    let Some(target) = latency_rival(def.target) else { return Ok(None) };
+    let Some(r) = s.opts.iter().position(|x| x.def.target == target) else { return Ok(None) };
+    let rival = &s.opts[r];
+    let clash = latency_on(def.target, to.map(|i| def.choices[i].value)) && latency_on(target, rival.written());
+    if rival.env.is_some() {
+        if clash {
+            let why = format!(
+                "{} is held on by {} in the environment. Only one of the two can be on.",
+                catalog::words(rival.def.key).label,
+                rival.def.env.unwrap_or_default()
+            );
+            s.menu.report(Err(why), "");
+            return Err(());
+        }
+        return Ok(None);
+    }
+    let pick = if clash { off(rival.def) } else { rival.wanted };
+    // A start with both on leaves the file behind the menu.
+    let in_file = s.file.entries().filter(|e| e.key == rival.def.key).filter_map(|e| parse(rival.def, e.value)).last();
+    Ok((in_file.flatten() != pick).then_some((r, rival.def, pick)))
+}
+
 /// The file's value of option `o` becomes `to`: written to the file at
 /// once, and given to the title at once or at the next start.
 pub(super) fn change(s: &mut State, o: usize, to: Pick) {
+    change_where(s, o, to, larp_gpu::antilag::here());
+}
+
+pub(super) fn change_where(s: &mut State, o: usize, to: Pick, anti_lag_here: bool) {
     let opt = &mut s.opts[o];
     if opt.env.is_some() || to.is_some_and(|i| hidden(opt.def, i)) {
         return;
@@ -175,9 +212,17 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         }
         return;
     }
+    let Ok(rival) = latency_rival_after(s, o, to, anti_lag_here) else { return };
+    let opt = &mut s.opts[o];
     let (was, def) = (opt.text(opt.wanted), opt.def);
-    let text = to.map_or("default", |i| def.choices[i].text);
-    if let Err(e) = save_choice(&s.path, &mut s.file, def, text) {
+    let text = |def: &Setting, to: Pick| to.map_or("default", |i| def.choices[i].text);
+    let saved = match rival {
+        Some((_, rival, pick)) => {
+            save_choices(&s.path, &mut s.file, &[(rival, text(rival, pick)), (def, text(def, to))])
+        }
+        None => save_choice(&s.path, &mut s.file, def, text(def, to)),
+    };
+    if let Err(e) = saved {
         // Roll back any live preview to the last saved choice.
         if previews(def) {
             ours(def, opt.written());
@@ -187,6 +232,17 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         return;
     }
     opt.wanted = to;
+    // The other one off first: never both at once.
+    let mut beside = String::new();
+    if let Some((r, rival, pick)) = rival
+        && s.opts[r].wanted != pick
+    {
+        s.opts[r].wanted = pick;
+        s.opts[r].running = pick;
+        ours(rival, pick.map(|i| rival.choices[i].value));
+        beside = format!(". {} is now off", catalog::words(rival.key).label);
+        println!("settings       menu: {} -> off, as {} is on", rival.key, def.key);
+    }
     let report = framegen::report(s, def.key);
     let opt = &mut s.opts[o];
     let label = catalog::words(def.key).label;
@@ -197,7 +253,7 @@ pub(super) fn change(s: &mut State, o: usize, to: Pick) {
         None if later => ", from the next start".into(),
         None => String::new(),
     };
-    s.menu.report(Ok(()), &format!("{label}: {value}{suffix}"));
+    s.menu.report(Ok(()), &format!("{label}: {value}{suffix}{beside}"));
     let saved = format!("written to {}", s.path.display());
     let when = match opt.when(s.live) {
         w @ (When::Now | When::Reset) if !def.target.in_block() => {

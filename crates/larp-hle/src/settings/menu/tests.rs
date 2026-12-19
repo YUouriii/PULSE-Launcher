@@ -1,7 +1,7 @@
 use super::*;
 use crate::modules::gameinput::mnk;
 use crate::settings::{QUEUED, file, state};
-use change::change;
+use change::{change, change_where};
 use input::{poll, poll_with_pad_ids};
 use larp_game::settings::{Target as OptionTarget, When};
 use larp_overlay::{Point, settings::{Control, Row}};
@@ -1037,4 +1037,82 @@ fn a_pinned_generator_still_warns_when_it_is_not_loaded() {
         assert_eq!(row.tag.as_ref().unwrap().text, "Not installed");
         assert!(v.info.notice.as_ref().unwrap().contains("not installed"));
     }
+}
+
+#[test]
+fn reflex_and_anti_lag_are_never_on_together() {
+    // What the layer is given is process-wide.
+    if !isolated(&[]) {
+        return;
+    }
+    let path = std::env::temp_dir().join(format!("larp-latency-menu-{}.ini", std::process::id()));
+    let open = |contents: &str| {
+        std::fs::write(&path, contents).unwrap();
+        let mut s = open_menu();
+        s.path = path.clone();
+        s.file = file::File::parse(contents);
+        s.opts = crate::settings::options(&s.path, &s.file);
+        crate::settings::settle_latency(&mut s.opts);
+        s
+    };
+    let at = |s: &State, target| s.opts.iter().position(|o| o.def.target == target).unwrap();
+    let on = |s: &State, target| crate::settings::latency_on(target, s.opts[at(s, target)].written());
+    let both = |s: &State| (on(s, OptionTarget::Reflex), on(s, OptionTarget::AntiLag));
+    let reread = || {
+        let text = std::fs::read_to_string(&path).unwrap();
+        both(&State { opts: crate::settings::options(&path, &file::File::parse(&text)), ..open_menu() })
+    };
+
+    // Each one switched on takes the other off, in the file too.
+    let mut s = open("[picture]\n; keep\n");
+    let (reflex, anti_lag) = (at(&s, OptionTarget::Reflex), at(&s, OptionTarget::AntiLag));
+    assert_eq!(both(&s), (true, false));
+    for (o, to, expected) in [
+        (anti_lag, Some(1), (false, true)),
+        (reflex, Some(2), (true, false)),
+        (anti_lag, Some(1), (false, true)),
+        (reflex, None, (true, false)),
+        (reflex, Some(0), (false, false)),
+        (anti_lag, Some(1), (false, true)),
+        (anti_lag, None, (false, false)),
+    ] {
+        change_where(&mut s, o, to, true);
+        assert_eq!(both(&s), expected);
+        assert_eq!(reread(), expected);
+    }
+    assert!(std::fs::read_to_string(&path).unwrap().contains("; keep"));
+
+    // A file with both on: Anti-Lag 2, and the menu's next change is what
+    // the next start has.
+    for contents in ["[picture]\nanti_lag = on\n", "[picture]\nreflex = boost\nanti_lag = on\n"] {
+        let mut s = open(contents);
+        assert_eq!(both(&s), (false, true));
+        change_where(&mut s, anti_lag, Some(0), true);
+        assert_eq!(both(&s), (false, false));
+        assert_eq!(reread(), (false, false));
+    }
+
+    // One the environment holds on stays, and the other cannot be on.
+    let mut s = open("[picture]\nanti_lag = on\n");
+    s.opts[reflex].env = Some(("on".into(), 1.0));
+    s.opts[anti_lag].wanted = Some(1);
+    s.opts[anti_lag].running = Some(1);
+    crate::settings::settle_latency(&mut s.opts);
+    assert_eq!(both(&s), (true, false));
+    change_where(&mut s, anti_lag, Some(1), true);
+    assert_eq!(both(&s), (true, false));
+    assert!(s.menu.status.as_ref().is_some_and(|status| status.problem));
+    s.opts[anti_lag].env = Some(("1".into(), 1.0));
+    crate::settings::settle_latency(&mut s.opts);
+    assert_eq!(both(&s), (false, true));
+
+    // Where Anti-Lag 2 cannot be, switching it on leaves Reflex alone.
+    let mut s = open("[picture]\n");
+    change_where(&mut s, anti_lag, Some(1), false);
+    assert_eq!(both(&s), (true, true));
+    assert_eq!(reread(), (true, true));
+    assert!(s.menu.status.as_ref().is_some_and(|status| !status.problem));
+    change_where(&mut s, reflex, Some(2), false);
+    assert_eq!(both(&s), (true, true));
+    std::fs::remove_file(&path).unwrap();
 }

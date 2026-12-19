@@ -303,6 +303,13 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
     }
     if (key === 'frame_warp_reach' && !enabled) return { disabled: true, offHint: t('Turn on {0} first.', t('Reflex Frame Warp')) }
   }
+  if (key === 'anti_lag') {
+    // A saved choice can always be switched off.
+    if (settingValue('anti_lag') === 'on') return { disabled: false }
+    if (vendor(state.hardware) !== 'amd' || state.boot?.platform?.runnerChoices?.length !== 0) {
+      return { disabled: true, offHint: t(friendlyDescriptions.anti_lag) }
+    }
+  }
   if (key === 'neural_rendering' || key === 'neural_rendering_scale') {
     // A stale preference must always be switchable off. The runtime checks
     // the selected adapter, model signature and driver before collecting guides.

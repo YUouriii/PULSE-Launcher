@@ -1025,7 +1025,7 @@ fn first_ready(p: &Arc<Pending>) -> Option<&Option<HostPipeline>> {
     // A worker (or the no-worker fallback) may have finished while we
     // requested the pipeline. A published failure is final too.
     if let Some(made) = p.made.get() {
-        return made.as_ref();
+        return Some(made);
     }
     wait_until_ready(p, frame);
     let result = p.made.get();

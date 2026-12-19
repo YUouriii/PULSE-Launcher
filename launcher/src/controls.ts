@@ -533,6 +533,7 @@ export const upscalingTabFields: string[] = [
   'reflex',
   'frame_warp',
   'frame_warp_reach',
+  'anti_lag',
 ]
 
 /** Game & everyday paths tab (launch preference + core user directories). */
@@ -588,6 +589,7 @@ export const friendlyDescriptions: Record<string, string> = {
   frame_generation: 'Adds extra frames for smoother motion.',
   frame_generator: 'DLSS needs an RTX card. FSR works on most GPUs.',
   reflex: 'Lowers input lag. Boost keeps GPU clocks high.',
+  anti_lag: 'Lowers input lag on Radeon RX 5000 and newer. Windows only.',
   frame_warp: 'Experimental RTX camera warp for snappier aim. Needs an upscaler.',
   frame_warp_reach: 'Max camera shift per frame. Above 1.9 deg may blur screen edges.',
   texture_detail: 'Lower this if you run out of VRAM.',
@@ -640,6 +642,7 @@ export const titleSwitchOff: Partial<Record<string, string>> = {
   ray_reconstruction: 'off',
   neural_rendering: 'off',
   frame_warp: 'off',
+  anti_lag: 'off',
 }
 
 export const automaticSwitchOptions: SegmentedOption[] = [

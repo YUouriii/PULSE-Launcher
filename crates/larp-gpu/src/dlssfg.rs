@@ -411,6 +411,29 @@ pub(crate) fn dlss_wanted_count() -> u32 {
     }
 }
 
+fn reserved_generated_each(running: u32, asked: u32, offered: Option<Result<u32, ()>>, can_run: bool) -> u32 {
+    let pending = match offered {
+        Some(Ok(most)) if can_run => asked.min(most),
+        Some(_) => 0,
+        None => asked,
+    };
+    running.max(pending)
+}
+
+/// Frames generated per title frame either currently running or requested
+/// (0 when off or probed unavailable). Used by `cardmem` so NGX/Streamline
+/// VRAM headroom is reserved during world load before the first present.
+pub(crate) fn active_or_wanted_generated_each() -> u32 {
+    if ASKED_GENERATOR.load(Relaxed) == 3 {
+        return generated_each();
+    }
+    let generator = chosen();
+    let offered = OFFERED[generator.index()]
+        .get()
+        .map(|r| r.as_ref().map(|&most| most_now(generator, most)).map_err(|_| ()));
+    reserved_generated_each(generated_each(), asked(), offered, can(generator))
+}
+
 /// The frames generated to each of the title's as of its last present (0:
 /// off), and the generator (its index and one; 0: off). A stopped side
 /// can still own in-flight submissions.
@@ -3576,6 +3599,19 @@ mod tests {
         assert_eq!(super::reflex_present_frame(true, 42), 42);
         assert_eq!(super::reflex_present_frame(false, 42), 0);
         assert_eq!(super::reflex_present_frame(true, 0), 0);
+    }
+
+    #[test]
+    fn reserved_generated_each_covers_pre_present_and_respects_probe_limits() {
+        // Before probe finishes (None), honor requested count so world load reserves headroom.
+        assert_eq!(super::reserved_generated_each(0, 0, None, true), 0);
+        assert_eq!(super::reserved_generated_each(0, 3, None, true), 3);
+        // After probe succeeds, clamp to offered limit and gate on can_run.
+        assert_eq!(super::reserved_generated_each(0, 3, Some(Ok(1)), true), 1);
+        assert_eq!(super::reserved_generated_each(0, 3, Some(Ok(3)), false), 0);
+        // Probed unavailable reserves nothing unless already running.
+        assert_eq!(super::reserved_generated_each(0, 3, Some(Err(())), true), 0);
+        assert_eq!(super::reserved_generated_each(2, 1, Some(Ok(3)), true), 2);
     }
 }
 

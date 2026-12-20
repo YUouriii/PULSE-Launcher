@@ -140,7 +140,35 @@ async fn bootstrap(state: State<'_, Launcher>) -> Reply<Bootstrap> {
         .map_err(|error| error.to_string())?
 }
 
+fn boost_on_start_if_enabled(config_path: &std::path::Path) {
+    #[cfg(windows)]
+    {
+        let enabled = std::fs::read_to_string(config_path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("boostOnStart").and_then(|b| b.as_bool()))
+            .unwrap_or(false);
+        if !enabled { return; }
+        let script = std::path::PathBuf::from(r"C:\gta6\Play-GTA6-Boost.ps1");
+        if script.exists() {
+            let _ = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+                .arg(&script)
+                .spawn();
+        } else {
+            for name in ["brave","chrome","msedge","firefox","steam","steamwebhelper","RobloxPlayerBeta","Discord","EpicGamesLauncher","OneDrive","CrossDeviceResume","DiscoveryHubApp"] {
+                let _ = std::process::Command::new("taskkill").args(["/IM", &format!("{name}.exe"), "/F"]).output();
+            }
+            let _ = std::process::Command::new("powercfg").args(["/setactive", "b0782160-81d1-4036-b4c4-935fe4b1a224"]).output();
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = config_path;
+}
+
 fn load_bootstrap(state: &Launcher) -> Reply<Bootstrap> {
+    let _boost_cfg = state.base.join("launcher-config.json");
+    std::thread::spawn(move || boost_on_start_if_enabled(&_boost_cfg));
     load_when_available(state, || {})
 }
 

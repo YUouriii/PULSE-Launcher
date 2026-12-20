@@ -998,7 +998,6 @@ function mountShell(): void {
           </button>`).join('')}
         </nav>
         <div class="grow" data-tauri-drag-region></div>
-        <div class="brand-tag" data-tauri-drag-region><span class="brand-tag-dot"></span><span class="brand-tag-text">PULSE LAUNCHER</span></div>
       </header>
       <div id="section-tabs" class="tabs" hidden></div>
       <main class="canvas" id="canvas">

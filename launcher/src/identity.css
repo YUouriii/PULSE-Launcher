@@ -1,0 +1,190 @@
+/* ============================================================================
+ * PULSE "Volt" identity
+ * ----------------------------------------------------------------------------
+ * Clean geometry, rounded panels and flat accent fills. Layered after
+ * style.css, shell.css and redesign.css. Every colour comes from the theme
+ * tokens, so all palettes (including light ones) keep working.
+ * ============================================================================ */
+
+:root {
+  --sk: 0deg;
+  --slab: linear-gradient(180deg, color-mix(in srgb, var(--accent) 86%, #ffffff), var(--accent) 72%);
+}
+
+/* Soft light behind the page. */
+.app-frame {
+  background:
+    radial-gradient(820px 420px at 16% -12%, color-mix(in srgb, var(--accent) 8%, transparent), transparent 68%),
+    radial-gradient(720px 380px at 100% 108%, color-mix(in srgb, var(--accent) 5%, transparent), transparent 70%),
+    var(--bg);
+}
+
+/* ------------------------------------------------------------------ header */
+.top {
+  border-bottom: 1px solid var(--border);
+  background: none;
+}
+
+.brand {
+  gap: 11px;
+}
+
+.brand .brand-mark {
+  width: 28px;
+  height: 28px;
+  filter: drop-shadow(0 4px 12px color-mix(in srgb, var(--accent) 32%, transparent));
+}
+
+.brand b {
+  font: 900 21px/1 Archivo, var(--font-sans);
+  font-stretch: 122%;
+  font-style: normal;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--fg);
+  background: none;
+  -webkit-text-fill-color: currentColor;
+}
+
+.nv {
+  font: 700 15px/1 Archivo, var(--font-sans);
+  font-style: normal;
+  font-stretch: 108%;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 0 16px;
+}
+
+.slab {
+  border-radius: 10px;
+}
+
+/* Remove the old slanted counters. */
+.top .rail-link,
+.top .rail-link > *,
+.top .rail-link-text,
+.looks .look,
+.look span,
+.look canvas,
+.fact-mark,
+.fact-mark svg,
+#row-console .seg-btn,
+#row-console .seg-btn > *,
+#row-theme .theme-chip,
+#topbar-launch,
+#topbar-launch > * {
+  transform: none;
+}
+
+.top .rail-link:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.12);
+}
+
+#launch-more,
+#launch-more:hover {
+  transform: none;
+}
+
+#launch-more svg {
+  transform: rotate(180deg);
+}
+
+/* ----------------------------------------------------------------- controls */
+.btn {
+  border-radius: 10px;
+}
+
+.looks .look {
+  border-radius: 11px;
+}
+
+.look span {
+  font: 800 18px/1.2 Archivo, var(--font-sans);
+  font-stretch: 112%;
+  font-style: normal;
+  letter-spacing: 0;
+}
+
+.fact-mark {
+  border-radius: 10px;
+}
+
+#row-theme .theme-chip {
+  border-radius: 10px;
+}
+
+#row-console .seg-btn {
+  border-radius: 9px;
+  font-weight: 700;
+}
+
+.ul {
+  height: 3px;
+  border-radius: 3px 3px 0 0;
+}
+
+/* Main action */
+#topbar-launch,
+#launch-more {
+  border-radius: 12px;
+  font: 800 16px/1 Archivo, var(--font-sans);
+  font-stretch: 115%;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#topbar-launch {
+  min-width: 166px;
+  gap: 9px;
+}
+
+#topbar-launch svg {
+  width: 19px;
+  height: 19px;
+}
+
+.launch-group:has(#launch-more:not([hidden])) #topbar-launch {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+#launch-more {
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.btn.primary:hover:not(:disabled) {
+  box-shadow: 0 10px 26px -12px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
+/* ------------------------------------------------------------------ panels */
+#row-info,
+.side-card,
+.saves-page #saves-heading.save-current {
+  border-radius: 14px;
+  box-shadow:
+    inset 0 0 0 1px var(--border),
+    0 22px 46px -34px rgb(0 0 0 / 72%);
+}
+
+.notice,
+.notice.error,
+.callout,
+#update-banner {
+  border-radius: 12px;
+}
+
+#settings-content .setting-row,
+#settings-content .setting-row.focused {
+  border-radius: 11px;
+}
+
+.actionbar {
+  background: var(--panel);
+}
+
+code,
+.guide-chip {
+  border-radius: 5px;
+}

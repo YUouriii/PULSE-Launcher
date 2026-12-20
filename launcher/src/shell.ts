@@ -152,7 +152,7 @@ function getTopbarSubtitle(): string {
     case 'Mods':
       return t('Changes apply the next time you play.')
     case 'Saves':
-      return t('VODKA backs up your saves before every import or update.')
+      return t('PULSE backs up your saves before every import or update.')
     case 'Logs':
       return ''
   }
@@ -977,7 +977,7 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="30" height="30" aria-hidden="true" data-tauri-drag-region><defs><linearGradient id="pulse-brand-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7ef3e6"/><stop offset="100%" stop-color="#1fcfb8"/></linearGradient></defs><g fill="url(#pulse-brand-g)"><rect x="52" y="108" width="18" height="40" rx="9"/><rect x="82" y="78" width="18" height="100" rx="9"/><rect x="112" y="52" width="18" height="152" rx="9"/><rect x="142" y="78" width="18" height="100" rx="9"/><rect x="172" y="108" width="18" height="40" rx="9"/></g><circle cx="188" cy="72" r="10" fill="#a8fff3"/></svg>`
+  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="28" height="28" aria-hidden="true" data-tauri-drag-region><defs><linearGradient id="pulse-brand-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#d4ff70"/><stop offset="100%" stop-color="#96ea1f"/></linearGradient></defs><rect x="16" y="16" width="224" height="224" rx="64" fill="url(#pulse-brand-g)"/><path d="M52 136h42l20-54 26 94 22-40h42" fill="none" stroke="#0b1400" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/></svg>`
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>

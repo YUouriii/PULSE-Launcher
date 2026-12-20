@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.0.0 - PULSE Launcher first release
+
+First release of the PULSE Launcher fork, based on VODKA 0.8.1.
+
+### PULSE identity
+- New **Volt** look: acid lime highlights on a green-black base, Archivo type and rounded panels, in `launcher/src/identity.css`.
+- New PULSE mark for the window, splash and brand SVGs, plus rebuilt `icon.png` and `icon.ico`.
+- PULSE branding in launcher messages and in all 13 languages. VODKA core and upstream credit stay as required by GPL-3.0.
+- Update checks now point to the `YUouriii/PULSE-Launcher` repository.
+
+### Defaults
+- Default sharpening is now **0.8** (was 0.2). Saved `settings.ini` values are kept.
+
+### Fixes
+- Startup boost no longer uses a hardcoded personal script path. It runs an optional `boost.ps1` placed next to `launcher-config.json` only when `boostOnStart` is enabled. It no longer closes your apps by itself.
+
+### Upstream
+- Includes all fixes from VODKA 0.8.1 and earlier. See the sections below.
+
 ## 0.8.1 - Launcher startup crash fix with mod proxies and native Ultrawide Auto resolution
 
 **Upgrade from v0.8.0.** Keep your shader cache. Zero shader or runtime changes (all 25,904 verified programs and existing driver pipelines stay 100% warm).

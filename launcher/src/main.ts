@@ -107,6 +107,7 @@ import './style.css'
 import './shell.css'
 import './redesign.css'
 import './brand-pulse.css'
+import './identity.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {

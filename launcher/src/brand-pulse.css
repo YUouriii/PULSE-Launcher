@@ -1,4 +1,4 @@
-﻿/* PULSE startup splash. Runs once while the launcher initializes. */
+/* PULSE startup splash. Runs once while the launcher initializes. */
 .boot-splash.is-leaving {
   opacity: 0;
   pointer-events: none;
@@ -17,37 +17,30 @@
 }
 @media (prefers-reduced-motion: no-preference) {
   .boot-splash.is-playing .boot-splash-word {
-    animation: pulse-word-rise 320ms 140ms cubic-bezier(0.2, 0.82, 0.22, 1) backwards;
+    animation: pulse-word-rise 320ms 160ms cubic-bezier(0.2, 0.82, 0.22, 1) backwards;
   }
   .boot-splash.is-playing .boot-splash-tag {
-    animation: pulse-word-rise 320ms 220ms cubic-bezier(0.2, 0.82, 0.22, 1) backwards;
+    animation: pulse-word-rise 320ms 240ms cubic-bezier(0.2, 0.82, 0.22, 1) backwards;
   }
   @keyframes pulse-word-rise {
     from { opacity: 0; transform: translateY(10px); }
     to { opacity: 1; transform: none; }
   }
-  .boot-splash.is-playing .pulse-bar {
-    transform-box: fill-box;
-    transform-origin: center bottom;
-    animation: pulse-bar 520ms cubic-bezier(0.16, 0.84, 0.24, 1) backwards;
-  }
-  .boot-splash.is-playing .pulse-bar.b1 { animation-delay: 40ms; }
-  .boot-splash.is-playing .pulse-bar.b2 { animation-delay: 80ms; }
-  .boot-splash.is-playing .pulse-bar.b3 { animation-delay: 120ms; }
-  .boot-splash.is-playing .pulse-bar.b4 { animation-delay: 160ms; }
-  .boot-splash.is-playing .pulse-bar.b5 { animation-delay: 200ms; }
-  @keyframes pulse-bar {
-    0% { opacity: 0; transform: scaleY(0.15); }
-    55% { opacity: 1; transform: scaleY(1.06); }
-    100% { opacity: 1; transform: scaleY(1); }
-  }
-  .boot-splash.is-playing .pulse-dot {
+  .boot-splash.is-playing .pulse-tile {
     transform-box: fill-box;
     transform-origin: center;
-    animation: pulse-dot 260ms 320ms cubic-bezier(0.2, 0.8, 0.2, 1) backwards;
+    animation: pulse-tile 300ms cubic-bezier(0.2, 0.82, 0.22, 1) backwards;
   }
-  @keyframes pulse-dot {
-    from { opacity: 0; transform: scale(0.4); }
-    to { opacity: 1; transform: scale(1); }
+  @keyframes pulse-tile {
+    from { opacity: 0; transform: scale(0.86); }
+    to { opacity: 1; transform: none; }
+  }
+  .boot-splash.is-playing .pulse-line {
+    stroke-dasharray: 300;
+    animation: pulse-line 460ms 110ms cubic-bezier(0.2, 0.82, 0.22, 1) backwards;
+  }
+  @keyframes pulse-line {
+    from { opacity: 1; stroke-dashoffset: 300; }
+    to { opacity: 1; stroke-dashoffset: 0; }
   }
 }

@@ -2036,23 +2036,5 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   background: var(--raise);
 }
 
-/* PULSE identity */
-.brand b {
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  background: linear-gradient(90deg, #ecfffb 0%, #7ef3e6 40%, #2de2c6 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-.brand .brand-mark {
-  filter: drop-shadow(0 0 12px rgba(45, 226, 198, 0.35));
-}
-.top {
-  border-bottom: 1px solid rgba(45, 226, 198, 0.14);
-  background: linear-gradient(180deg, rgba(45,226,198,0.06), transparent 100%);
-}
-.brand-tag { display:flex; align-items:center; gap:10px; padding:8px 12px; border:1px solid rgba(45,226,198,0.18); background:rgba(45,226,198,0.06); color:#9fded4; font:700 11px/1 'DM Sans', system-ui, sans-serif; letter-spacing:0.18em; text-transform:uppercase; }
-.brand-tag-dot { width:7px; height:7px; border-radius:50%; background:#2de2c6; box-shadow:0 0 10px rgba(45,226,198,0.9); }
-.sidebar { background: linear-gradient(180deg, rgba(16,23,29,0.98), rgba(8,12,16,0.98)); }
+/* PULSE identity: colours and shapes live in identity.css and follow the theme tokens. */
 

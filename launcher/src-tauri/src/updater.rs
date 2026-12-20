@@ -970,7 +970,7 @@ mod tests {
             if attempts.len() == 1 {
                 return Err(std::io::Error::from(std::io::ErrorKind::TimedOut).into());
             }
-            let base = "https://github.com/skuza-oss/vodka/releases/download/v0.7.7";
+            let base = format!("https://github.com/{REPO}/releases/download/v0.7.7");
             assert_eq!(info.asset_url, Some(format!("{base}/{ASSET_NAME}")));
             assert_eq!(info.checksums_url, Some(format!("{base}/{CHECKSUMS_NAME}")));
             assert!(allowed_update_url(info.asset_url.as_deref().unwrap()));
@@ -981,7 +981,10 @@ mod tests {
         .unwrap();
         assert_eq!(attempts, ["git.gtahub.st", "GitHub"]);
         assert_eq!(info.source, "GitHub");
-        assert_eq!(info.release_url, "https://github.com/skuza-oss/vodka/releases/tag/v0.7.7");
+        assert_eq!(
+            info.release_url,
+            format!("https://github.com/{REPO}/releases/tag/v0.7.7")
+        );
         assert_eq!(info.latest_version, "0.7.7");
         assert_eq!(info.notes, "notes");
     }
@@ -1745,9 +1748,7 @@ mod tests {
             ("v0.7.7", "16105", ASSET_NAME),
             ("v0.7.6", "14986", CHECKSUMS_NAME),
         ] {
-            let original = url(&format!(
-                "https://git.gtahub.st/skuza/vodka/releases/download/{tag}/{name}"
-            ));
+            let original = url(&format!("{}/download/{tag}/{name}", Source::Mirror.page()));
             let attachment = url(&format!(
                 "https://lucia.st/git/skuza/vodka/{tag}/{id}/{name}"
             ));

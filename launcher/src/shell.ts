@@ -103,8 +103,8 @@ function scheduleSplashDismiss(): void {
     return
   }
   if (splashStartedAt === null) return
-  // Dissolve as soon as Dawn's 483ms animation completes (no extra hold).
-  const remaining = Math.max(0, 490 - (performance.now() - splashStartedAt))
+  // Dissolve as soon as the PULSE splash animation completes.
+  const remaining = Math.max(0, 760 - (performance.now() - splashStartedAt))
   window.setTimeout(dismissSplashNow, remaining)
 }
 
@@ -977,7 +977,7 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="588 545 360 363" width="30" height="30" aria-hidden="true" data-tauri-drag-region><g class="mark" fill="var(--accent, #ff7412)"><mask id="dawn-brand-cut" maskUnits="userSpaceOnUse" x="588" y="545" width="360" height="363"><rect x="588" y="545" width="360" height="363" fill="white"/><path fill="black" class="ink" d="M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z"/></mask><path mask="url(#dawn-brand-cut)" d="M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z"/></g></svg>`
+  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="30" height="30" aria-hidden="true" data-tauri-drag-region><defs><linearGradient id="pulse-brand-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff9a52"/><stop offset="100%" stop-color="#ff5a10"/></linearGradient></defs><g fill="url(#pulse-brand-g)"><rect x="52" y="108" width="18" height="40" rx="9"/><rect x="82" y="78" width="18" height="100" rx="9"/><rect x="112" y="52" width="18" height="152" rx="9"/><rect x="142" y="78" width="18" height="100" rx="9"/><rect x="172" y="108" width="18" height="40" rx="9"/></g><circle cx="188" cy="72" r="10" fill="#ffbf96"/></svg>`
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
@@ -989,7 +989,7 @@ function mountShell(): void {
       </div>
 
       <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>VODKA</b></div>
+        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>PULSE</b></div>
         <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
           <span class="slab"></span>
           ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
@@ -999,13 +999,13 @@ function mountShell(): void {
         </nav>
         <div class="grow" data-tauri-drag-region></div>
         <div class="rail-links">
-          <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" aria-label="${tx('Join Fluxer')}" title="${tx('Join the VODKA server on Fluxer')}">
-            <span class="rail-link-icon">${icons.fluxer}</span>
-            <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('VODKA community')}</small></span>
+          <button type="button" class="rail-link github" data-action="open-link" data-link="github" aria-label="${tx('GitHub')}" title="${tx('PULSE Launcher on GitHub')}">
+            <span class="rail-link-icon">${icons.github ?? icons.fluxer}</span>
+            <span class="rail-link-text"><strong>${tx('GitHub')}</strong><small>${tx('PULSE Launcher')}</small></span>
           </button>
-          <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" aria-label="${tx('Support VODKA')}" title="${tx('Support VODKA on Ko-fi')}">
-            <span class="rail-link-icon">${icons.kofi}</span>
-            <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
+          <button type="button" class="rail-link releases" data-action="open-link" data-link="releases" aria-label="${tx('Releases')}" title="${tx('PULSE releases and updates')}">
+            <span class="rail-link-icon">${icons.download ?? icons.kofi}</span>
+            <span class="rail-link-text"><strong>${tx('Releases')}</strong><small>${tx('Updates & downloads')}</small></span>
           </button>
         </div>
       </header>

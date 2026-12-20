@@ -297,7 +297,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   prepareMode: {
     label: 'Shader preparation',
     description:
-      'How many shaders VODKA compiles before the game starts. Full prevents the most stutter. Fast starts sooner but stutters more.',
+      'How many shaders PULSE compiles before the game starts. Full prevents the most stutter. Fast starts sooner but stutters more.',
   },
   lazyPipelines: {
     label: 'Compile shaders on demand',
@@ -352,6 +352,6 @@ export const settingCopy: Record<string, SettingCopy> = {
   driverProfile: {
     label: 'NVIDIA driver profile',
     description:
-      'Writes VODKA’s recommended shader settings to the NVIDIA driver. Windows asks for administrator approval.',
+      'Writes PULSE’s recommended shader settings to the NVIDIA driver. Windows asks for administrator approval.',
   },
 }

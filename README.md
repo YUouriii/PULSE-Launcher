@@ -1,16 +1,20 @@
-# VODKA
+# PULSE
 
-**[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
+**Smooth. Sharp. Fast.** A Windows launcher for the VODKA Xbox Series compatibility layer.
 
-VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
+PULSE is a community launcher build based on [VODKA](https://github.com/skuza-oss/vodka) by **skuza**. It keeps VODKA's high-performance runtime focus and adds a PULSE-branded launcher experience.
+
+**[Join the VODKA community on Fluxer](https://fluxer.gg/KWtkSeP9)** ? **[Support skuza on Ko-fi](https://ko-fi.com/skuza)**
+
+> Upstream project & credits: VODKA by skuza. PULSE is an independent launcher rebrand/build and is not affiliated with the game's developer or publisher.
 
 **This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
 ## Community & support
 
-- Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
-- Support development: [Ko-fi](https://ko-fi.com/skuza)
-- Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
+- Upstream chat/help/news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
+- Support the original VODKA creator: [Ko-fi](https://ko-fi.com/skuza)
+- Upstream source/mirror: [github.com/skuza-oss/vodka](https://github.com/skuza-oss/vodka) ? [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
 
 ## Requirements
 
@@ -39,7 +43,7 @@ If the mouse pointer stays visible while you use a controller, try setting `LARP
 
 ### GUI launcher
 
-Keep `vodka-launcher.exe` beside `vodka.exe`. The redesigned single-window launcher opens with H5 branding and the Dawn startup splash.
+Keep `vodka-launcher.exe` beside `vodka.exe`. The redesigned single-window launcher opens with PULSE branding and a smooth startup splash.
 
 1. Choose your game folder in **Settings → Launcher → Folders**. You can also change the paths for saves, settings and the shader cache there.
 2. The launcher automatically installs missing runtimes recommended for your GPU. Open **System → Runtimes** to install optional components or select **Repair** for files that fail verification. To manage downloads yourself, turn off **Install runtimes automatically** in **Settings → Launcher**.
@@ -54,7 +58,7 @@ To watch the opening videos, turn off **Settings → Game → Skip intro videos*
 
 ### In-game settings and performance
 
-- **F9** cycles through the compact overlay, the full overlay and off. Both show the running VODKA version, FPS and frame time. The full view plots the last 120 frames and marks hitches with a dot and their duration.
+- **F9** cycles through the compact overlay, the full overlay and off. Both show the running version, FPS and frame time. The full view plots the last 120 frames and marks hitches with a dot and their duration.
 - **F10** opens **Graphics**, **Display**, **Controls**, **Key bindings** and **Advanced**. Click a tab, scroll the list and drag sliders, or use Tab and the arrow keys. On a controller, use the shoulder buttons and D-pad. The info panel shows when each change takes effect. Set the resolution in the launcher before starting the game.
 - To restore one setting, choose **Reset to default**, press Delete or use X on a controller. An orange dot marks a saved value that differs from the default.
 

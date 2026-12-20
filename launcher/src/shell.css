@@ -1,5 +1,5 @@
 /* ============================================================================
- * VODKA launcher shell: Downhill Revived's layout on VODKA's ember palette.
+ * PULSE launcher shell: Downhill Revived's layout on PULSE's ember palette.
  *
  * Loaded after style.css and layered over it. Every colour below comes from
  * the 14 theme tokens (theme.css / Palette Studio), so all presets, light ones
@@ -2034,4 +2034,20 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
   box-shadow: none;
   margin: 0;
   background: var(--raise);
+}
+
+/* PULSE identity */
+.brand b {
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  background: linear-gradient(90deg, #fff4ec 0%, #ffb07a 45%, #ff7a2a 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.brand .brand-mark {
+  filter: drop-shadow(0 0 10px rgba(255, 122, 42, 0.25));
+}
+.top {
+  border-bottom: 1px solid rgba(255, 122, 42, 0.10);
 }

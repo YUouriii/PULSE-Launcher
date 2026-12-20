@@ -1,6 +1,6 @@
 ﻿html, body {
   margin: 0;
-  background: #0c0b0a;
+  background: #080c10;
 }
 
 .boot-splash {
@@ -10,8 +10,8 @@
   display: grid;
   place-items: center;
   background:
-    radial-gradient(ellipse 60% 45% at 50% 45%, rgba(255, 122, 34, 0.10), transparent 70%),
-    linear-gradient(180deg, var(--bg-elevated, #141210), var(--bg, #0c0b0a) 55%);
+    radial-gradient(ellipse 60% 45% at 50% 45%, rgba(45, 226, 198, 0.12), transparent 70%),
+    linear-gradient(180deg, var(--bg-elevated, #10171d), var(--bg, #080c10) 55%);
   opacity: 1;
 }
 
@@ -41,7 +41,7 @@
   font: 600 11px/1 "DM Sans", system-ui, sans-serif;
   letter-spacing: 0.28em;
   text-transform: uppercase;
-  color: #b8a99a;
+  color: #8fb0bf;
   margin-top: 2px;
 }
 

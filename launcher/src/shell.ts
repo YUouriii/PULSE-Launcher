@@ -977,7 +977,7 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="30" height="30" aria-hidden="true" data-tauri-drag-region><defs><linearGradient id="pulse-brand-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#ff9a52"/><stop offset="100%" stop-color="#ff5a10"/></linearGradient></defs><g fill="url(#pulse-brand-g)"><rect x="52" y="108" width="18" height="40" rx="9"/><rect x="82" y="78" width="18" height="100" rx="9"/><rect x="112" y="52" width="18" height="152" rx="9"/><rect x="142" y="78" width="18" height="100" rx="9"/><rect x="172" y="108" width="18" height="40" rx="9"/></g><circle cx="188" cy="72" r="10" fill="#ffbf96"/></svg>`
+  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="30" height="30" aria-hidden="true" data-tauri-drag-region><defs><linearGradient id="pulse-brand-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#7ef3e6"/><stop offset="100%" stop-color="#1fcfb8"/></linearGradient></defs><g fill="url(#pulse-brand-g)"><rect x="52" y="108" width="18" height="40" rx="9"/><rect x="82" y="78" width="18" height="100" rx="9"/><rect x="112" y="52" width="18" height="152" rx="9"/><rect x="142" y="78" width="18" height="100" rx="9"/><rect x="172" y="108" width="18" height="40" rx="9"/></g><circle cx="188" cy="72" r="10" fill="#a8fff3"/></svg>`
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
@@ -998,16 +998,7 @@ function mountShell(): void {
           </button>`).join('')}
         </nav>
         <div class="grow" data-tauri-drag-region></div>
-        <div class="rail-links">
-          <button type="button" class="rail-link github" data-action="open-link" data-link="github" aria-label="${tx('GitHub')}" title="${tx('PULSE Launcher on GitHub')}">
-            <span class="rail-link-icon">${icons.github ?? icons.fluxer}</span>
-            <span class="rail-link-text"><strong>${tx('GitHub')}</strong><small>${tx('PULSE Launcher')}</small></span>
-          </button>
-          <button type="button" class="rail-link releases" data-action="open-link" data-link="releases" aria-label="${tx('Releases')}" title="${tx('PULSE releases and updates')}">
-            <span class="rail-link-icon">${icons.download ?? icons.kofi}</span>
-            <span class="rail-link-text"><strong>${tx('Releases')}</strong><small>${tx('Updates & downloads')}</small></span>
-          </button>
-        </div>
+        <div class="brand-tag" data-tauri-drag-region><span class="brand-tag-dot"></span><span class="brand-tag-text">PULSE LAUNCHER</span></div>
       </header>
       <div id="section-tabs" class="tabs" hidden></div>
       <main class="canvas" id="canvas">

@@ -13,15 +13,21 @@ compared before and after on the same machine without a profiler attached:
   * Reflex pacing sleeps, deferred-list send preparation and shader shedding.
 
 The intervals are per-report percentiles, not raw frames: medians below are
-medians across reports. Compare legs on the same build, scene and capture window.
+medians across reports, and the 1% low is estimated from the median P99
+window. `--system-csv` / `--gpu-csv` summarise the one-second monitors that
+`scripts/pulse-run.ps1` records alongside each run. Compare legs on the same
+build, scene and capture window.
 
 Usage:
-    python scripts/pulse-scorecard.py LOG [LOG ...] [--json OUT] [--split-gap S]
+    python scripts/pulse-scorecard.py LOG [LOG ...] [--system-csv CSV] [--gpu-csv CSV]
+        [--json OUT] [--split-gap S]
+    python scripts/pulse-scorecard.py --system-csv CSV --gpu-csv CSV
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 from dataclasses import dataclass, field
 from datetime import datetime
 import json
@@ -129,25 +135,33 @@ class Session:
 
     def summary(self) -> dict[str, Any]:
         minutes = self.minutes()
-        components = {name: {"count": 0, "ms": 0.0} for name in HITCH_COMPONENTS}
+        components: dict[str, dict[str, Any]] = {
+            name: {"values_ms": [], "count": 0}
+            for name in HITCH_COMPONENTS
+        }
         dominant = {name: 0 for name in HITCH_COMPONENTS}
         dominant["other"] = 0
         for hitch in self.hitches:
             best, best_ms = "other", 0.0
             for name in HITCH_COMPONENTS:
                 ms = hitch.get(name, 0.0)
+                components[name]["values_ms"].append(ms)
                 if ms > 0.05:
                     components[name]["count"] += 1
-                    components[name]["ms"] += ms
                 if ms > best_ms:
                     best, best_ms = name, ms
             if best_ms < 1.0:
                 best = "other"
             dominant[best] += 1
         for entry in components.values():
+            values = entry.pop("values_ms")
+            entry["ms"] = round(sum(values), 1)
+            entry["mean_ms_all"] = _round(sum(values) / len(values), 2) if values else None
+            entry["p50_ms"] = _round(_median(values), 2)
+            entry["p95_ms"] = _round(_pct(values, 0.95), 2)
+            entry["max_ms"] = _round(max(values), 1) if values else None
             entry["mean_ms_when_present"] = _round(
-                entry["ms"] / entry["count"], 2) if entry["count"] else None
-            entry["ms"] = round(entry["ms"], 1)
+                sum(values) / entry["count"], 2) if entry["count"] else None
 
         total = len(self.hitches)
         dt = [hitch.get("dt_ms", 0.0) for hitch in self.hitches]
@@ -160,6 +174,7 @@ class Session:
             "minutes": _round(minutes),
             "fps": {
                 "samples": len(self.fps),
+                "mean": _round(statistics.fmean(self.fps)) if self.fps else None,
                 "p10": _round(_pct(self.fps, 0.10)),
                 "p50": _round(_median(self.fps)),
                 "p90": _round(_pct(self.fps, 0.90)),
@@ -331,28 +346,144 @@ def parse(paths: list[Path], split_gap: float) -> list[Session]:
     return [s for s in sessions if s.hitches or s.fps or s.interval_median]
 
 
+def _to_float(text: str) -> float | None:
+    text = (text or "").strip()
+    if not text:
+        return None
+    try:
+        return float(text.replace(",", ""))
+    except ValueError:
+        return None
+
+
+def _dist(values: list[float]) -> dict[str, Any]:
+    if not values:
+        return {"samples": 0}
+    return {
+        "samples": len(values),
+        "mean": _round(statistics.fmean(values), 2),
+        "p50": _round(_median(values), 2),
+        "p95": _round(_pct(values, 0.95), 2),
+        "max": _round(max(values), 2),
+        "min": _round(min(values), 2),
+    }
+
+
+def parse_system_csv(path: Path) -> dict[str, Any]:
+    """Summarise the typeperf CSV written by `scripts/pulse-run.ps1`."""
+    with path.open(encoding="utf-8", errors="replace", newline="") as handle:
+        rows = list(csv.reader(handle))
+    if len(rows) < 3:
+        return {"samples": 0}
+    header = rows[0]
+    columns: dict[str, int] = {}
+    for index, name in enumerate(header[1:], start=1):
+        # "\\PC-ALI\Memory\Available MBytes" -> "Memory\Available MBytes"
+        short = re.sub(r"^\\\\[^\\]+\\", "", name)
+        columns[short] = index
+    series: dict[str, list[float]] = {name: [] for name in columns}
+    cores: dict[str, list[float]] = {}
+    for row in rows[2:]:
+        if not row or not row[0]:
+            continue
+        for name, index in columns.items():
+            if index >= len(row):
+                continue
+            value = _to_float(row[index])
+            if value is None:
+                continue
+            series[name].append(value)
+            if name.startswith("Processor(") and name.endswith(")\\% Processor Time"):
+                core = name[len("Processor("):-len(")\\% Processor Time")]
+                if core != "_Total":
+                    cores.setdefault(core, []).append(value)
+
+    def get(suffix: str) -> list[float]:
+        for name, values in series.items():
+            if name.endswith(suffix):
+                return values
+        return []
+
+    committed_mb = [value / (1024 * 1024) for value in get("Memory\\Committed Bytes")]
+    limit_mb = [value / (1024 * 1024) for value in get("Memory\\Commit Limit")]
+    disk_read = [value * 1000.0 for value in get("PhysicalDisk(_Total)\\Avg. Disk sec/Read")]
+    disk_write = [value * 1000.0 for value in get("PhysicalDisk(_Total)\\Avg. Disk sec/Write")]
+    per_core = {core: _round(statistics.fmean(values), 1) for core, values in sorted(
+        cores.items(), key=lambda item: int(item[0]) if item[0].isdigit() else 999)}
+    busiest = max(per_core.items(), key=lambda item: item[1]) if per_core else None
+    return {
+        "samples": len(next(iter(series.values()), [])),
+        "available_ram_mb": _dist(get("Memory\\Available MBytes")),
+        "committed_mb": _dist(committed_mb),
+        "commit_limit_mb": _round(_median(limit_mb), 0),
+        "pages_input_per_sec": _dist(get("Memory\\Pages Input/sec")),
+        "page_reads_per_sec": _dist(get("Memory\\Page Reads/sec")),
+        "page_faults_per_sec": _dist(get("Memory\\Page Faults/sec")),
+        "pagefile_pct": _dist(get("Paging File(_Total)\\% Usage")),
+        "disk_read_latency_ms": _dist(disk_read),
+        "disk_write_latency_ms": _dist(disk_write),
+        "cpu_total_pct": _dist(get("Processor(_Total)\\% Processor Time")),
+        "cpu_per_core_mean_pct": per_core,
+        "busiest_core": {"core": busiest[0], "mean_pct": busiest[1]} if busiest else None,
+    }
+
+
+def parse_gpu_csv(path: Path) -> dict[str, Any]:
+    """Summarise the nvidia-smi + process CSV written by `scripts/pulse-run.ps1`."""
+    gpu: list[float] = []
+    vram: list[float] = []
+    ws: list[float] = []
+    private: list[float] = []
+    with path.open(encoding="utf-8", errors="replace", newline="") as handle:
+        for row in csv.DictReader(handle):
+            for key, bucket in (
+                ("gpu_util_pct", gpu), ("vram_used_mb", vram),
+                ("vodka_ws_mb", ws), ("vodka_private_mb", private),
+            ):
+                value = _to_float(row.get(key, ""))
+                if value is not None and value >= 0:
+                    bucket.append(value)
+    return {
+        "samples": len(gpu),
+        "gpu_util_pct": _dist(gpu),
+        "vram_used_mb": _dist(vram),
+        "vodka_working_set_mb": _dist(ws),
+        "vodka_private_mb": _dist(private),
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("logs", nargs="+", type=Path)
+    parser.add_argument("logs", nargs="*", type=Path)
     parser.add_argument("--json", type=Path, default=None)
     parser.add_argument("--split-gap", type=float, default=300.0,
                         help="seconds between lines that start a new session (0 = never)")
+    parser.add_argument("--system-csv", type=Path, default=None,
+                        help="typeperf CSV from scripts/pulse-run.ps1")
+    parser.add_argument("--gpu-csv", type=Path, default=None,
+                        help="nvidia-smi/process CSV from scripts/pulse-run.ps1")
     args = parser.parse_args()
+    if not args.logs and not args.system_csv and not args.gpu_csv:
+        parser.error("give at least one log or monitor CSV")
 
-    sessions = parse(args.logs, args.split_gap)
+    sessions = parse(args.logs, args.split_gap) if args.logs else []
     summaries = [session.summary() for session in sessions]
-    report = {"logs": [str(path) for path in args.logs], "sessions": summaries}
+    report: dict[str, Any] = {"logs": [str(path) for path in args.logs], "sessions": summaries}
+    if args.system_csv:
+        report["system"] = parse_system_csv(args.system_csv)
+    if args.gpu_csv:
+        report["gpu"] = parse_gpu_csv(args.gpu_csv)
     if args.json:
         args.json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
     for item in summaries:
         fps, interval = item["fps"], item["frame_interval_ms"]
         print(f"== {item['session']}  ({item['minutes']} min)")
-        print(f"   fps p50={fps['p50']} p10={fps['p10']} p90={fps['p90']}"
-              f"  draws/frame p50={fps['draws_per_frame_p50']}")
-        print(f"   interval ms median={interval['median_p50']} p95={interval['p95_p50']}"
-              f" p99={interval['p99_p50']} worst={interval['longest_worst']}"
-              f"  1%low~{interval['one_percent_low_fps_estimate']} fps")
+        print(f"   fps mean={fps['mean']} p50={fps['p50']} p10={fps['p10']}"
+              f" p90={fps['p90']}  (samples={fps['samples']}, draws/frame p50={fps['draws_per_frame_p50']})")
+        print(f"   interval ms (median of window p50/p95/p99)={interval['median_p50']}/"
+              f"{interval['p95_p50']}/{interval['p99_p50']} worst={interval['longest_worst']}"
+              f"  1%low~{interval['one_percent_low_fps_estimate']} fps (estimated)")
         hitches = item["hitches"]
         print(f"   hitches={hitches['count']} ({hitches['per_minute']}/min)"
               f" dt p50={hitches['dt_p50']} p99={hitches['dt_p99']} max={hitches['dt_max']}"
@@ -363,6 +494,11 @@ def main() -> None:
         )
         print("   hitch cost: " + ", ".join(
             f"{name} {stats['ms']:.0f}ms/{stats['count']}" for name, stats in top[:5]))
+        for name in ("thin_wait_ms", "prep_ms", "gpu_wait_ms"):
+            stats = hitches["components"][name]
+            print(f"   {name}: present={stats['count']}/{hitches['count']}"
+                  f" mean_present={stats['mean_ms_when_present']} p50={stats['p50_ms']}"
+                  f" p95={stats['p95_ms']} max={stats['max_ms']} sum={stats['ms']:.0f}ms")
         memory, streaming = item["memory"], item["streaming"]
         print(f"   ram ws={memory['working_set_mb_p50']}MB"
               f" free={memory['free_system_ram_mb_min']}..{memory['free_system_ram_mb_p50']}MB"
@@ -377,6 +513,36 @@ def main() -> None:
     if len(summaries) > 1:
         print(f"-- sessions={len(summaries)}"
               f"  total hitches={sum(item['hitches']['count'] for item in summaries)}")
+    system = report.get("system")
+    if system and system.get("samples"):
+        print("== system monitor")
+        print(f"   samples={system['samples']}"
+              f"  avail RAM MB mean={system['available_ram_mb'].get('mean')}"
+              f" min={system['available_ram_mb'].get('min')}"
+              f"  commit MB mean={system['committed_mb'].get('mean')}"
+              f" max={system['committed_mb'].get('max')}"
+              f" limit={system['commit_limit_mb']}")
+        print(f"   pages input/s mean={system['pages_input_per_sec'].get('mean')}"
+              f" p95={system['pages_input_per_sec'].get('p95')}"
+              f"  page reads/s mean={system['page_reads_per_sec'].get('mean')}"
+              f"  pagefile% mean={system['pagefile_pct'].get('mean')}")
+        print(f"   cpu% mean={system['cpu_total_pct'].get('mean')}"
+              f" p95={system['cpu_total_pct'].get('p95')}"
+              f" busiest_core={system['busiest_core']}")
+        print(f"   cpu cores mean%: {system['cpu_per_core_mean_pct']}")
+        print(f"   disk read ms p95={system['disk_read_latency_ms'].get('p95')}"
+              f" max={system['disk_read_latency_ms'].get('max')}")
+    gpu = report.get("gpu")
+    if gpu and gpu.get("samples"):
+        print("== gpu monitor")
+        print(f"   samples={gpu['samples']}"
+              f"  gpu% mean={gpu['gpu_util_pct'].get('mean')}"
+              f" p95={gpu['gpu_util_pct'].get('p95')}"
+              f"  vram MB mean={gpu['vram_used_mb'].get('mean')}"
+              f" max={gpu['vram_used_mb'].get('max')}"
+              f"  vodka ws MB mean={gpu['vodka_working_set_mb'].get('mean')}"
+              f" max={gpu['vodka_working_set_mb'].get('max')}"
+              f" private max={gpu['vodka_private_mb'].get('max')}")
 
 
 if __name__ == "__main__":

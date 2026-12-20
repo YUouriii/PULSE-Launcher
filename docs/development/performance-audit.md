@@ -136,8 +136,68 @@ pressure is removed.
 5. **Only then** change production code, one measured bottleneck at a time,
    recording the delta in this file.
 
+## Controlled scheduling experiment (runbook)
+
+No production code changes. Each run uses the same build, save, route, display
+and graphics settings; close other apps first. `scripts/pulse-run.ps1` sets the
+overrides for the launcher it starts, samples system/GPU once per second,
+slices `launcher.log` for the run, verifies the overrides in the log and scores
+the run.
+
+Baseline (production defaults: `LARP_DEFER_LISTS` unset, threads default 8):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pulse-run.ps1 -Tag baseline -Baseline
+```
+
+Then, one variable group per run (`LARP_DEFER_LISTS=auto` on all three):
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pulse-run.ps1 -Tag auto-t6 -Threads 6
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pulse-run.ps1 -Tag auto-t8 -Threads 8
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\pulse-run.ps1 -Tag auto-t10 -Threads 10
+```
+
+Close PULSE before starting each run (the environment is inherited at process
+start), prepare the same save and drive the same fixed route for the same
+length (about 8-10 minutes of driving after loading), then close the game.
+The script samples once per second while `vodka.exe` runs:
+
+- system (`<tag>-system.csv`, `typeperf.exe`): available RAM, committed bytes
+  and commit limit, pages input/sec, page reads/sec, page faults/sec, paging
+  file % usage, disk read/write latency, total and per-logical-core CPU;
+- GPU (`<tag>-gpu.csv`, `nvidia-smi.exe` + process counters): GPU utilization,
+  dedicated VRAM used, `vodka.exe` working set and private bytes.
+
+Verification lines come from the run script and from `deferred lists: ...
+threads=N` and `deferred lists (auto): ...` in the log slice. `pulse-run.ps1`
+prints `OK` only when the requested thread count is in the log and (for
+`auto`) the auto line is present; otherwise it prints `FAIL`/`WARN`. Files are
+written under `%USERPROFILE%\pulse-perf\<tag>\` (`*-scorecard.json`,
+`*-summary.txt`, the CSV monitors and the sliced log).
+
+Results to fill from each `*-scorecard.json` (same route/duration per leg):
+
+| Metric | baseline | auto-t6 | auto-t8 | auto-t10 |
+| --- | --- | --- | --- | --- |
+| base fps mean / p50 | | | | |
+| 1% low (estimated from median P99 window) | | | | |
+| frame interval ms p50 / p95 / p99 | | | | |
+| hitches/min | | | | |
+| `thin_wait_ms` mean present / p95 | | | | |
+| `prep_ms` mean present / p95 | | | | |
+| `gpu_wait_ms` total / max | | | | |
+| free RAM min / pages input mean / CPU total mean | | | | |
+| `vodka` WS mean-max / private max / GPU % mean / VRAM max | | | | |
+
+Existing logs report window percentiles every ~5 s, not raw frame times, so a
+measured 1% low is not available without a separate profiling build; the
+estimate is the median of window P99s. `auto-t8` versus `baseline` isolates
+`LARP_DEFER_LISTS=auto`; `auto-t6`/`auto-t10` then vary only thread count.
+
 ## Change log
 
 | Date | Change | Measured impact |
 | --- | --- | --- |
 | 2026-12 | Added `scripts/pulse-scorecard.py` and this audit (analysis only) | No production code changed; baseline above |
+| 2026-12 | `pulse-scorecard.py` adds monitor-CSV summaries and per-component p50/p95/max; added `scripts/pulse-run.ps1` run harness | Tooling only; no production code changed |

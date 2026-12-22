@@ -1,26 +1,19 @@
 # PULSE
 
-**Smooth. Sharp. Fast.** A Windows launcher for the VODKA Xbox Series compatibility layer.
+**Smooth. Sharp. Fast.** A Windows launcher for the Xbox Series compatibility layer.
 
-> [!CAUTION]
-> **Official downloads only — the ONLY official VODKA website is [vodka.build](https://vodka.build/).** Any other site claiming to be VODKA is fake. Impersonators have distributed malware alongside the launcher.
->
-> Download VODKA only from **[vodka.build](https://vodka.build/)**, **[GitHub Releases](https://github.com/skuza-oss/vodka/releases)**, or the official mirror **[git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)**. Always verify your download against `SHA256SUMS.txt` from the same release before running it.
+**[Download PULSE](https://github.com/YUouriii/PULSE-Launcher/releases)** · **[Source and issues](https://github.com/YUouriii/PULSE-Launcher)**
 
-PULSE is a community launcher build based on [VODKA](https://github.com/skuza-oss/vodka) by **skuza**. It keeps VODKA's high-performance runtime focus and adds a PULSE-branded launcher experience.
+PULSE is an independent launcher built on the VODKA compatibility runtime by **skuza**. It keeps the runtime's high-performance focus and adds a PULSE-branded launcher experience.
 
-**[Join the VODKA community on Fluxer](https://fluxer.gg/KWtkSeP9)** ? **[Support skuza on Ko-fi](https://ko-fi.com/skuza)**
-
-> Upstream project & credits: VODKA by skuza. PULSE is an independent launcher rebrand/build based on VODKA and is not affiliated with the game's developer or publisher.
+> Upstream project and credits: VODKA by skuza. PULSE is an independent launcher and is not affiliated with the game's developer or publisher.
 
 **This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
 
 ## Community & support
 
-- Official VODKA website: [vodka.build](https://vodka.build/)
-- Upstream chat/help/news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
-- Support the original VODKA creator: [Ko-fi](https://ko-fi.com/skuza)
-- Upstream source/mirror: [github.com/skuza-oss/vodka](https://github.com/skuza-oss/vodka) · [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
+- Downloads and releases: [github.com/YUouriii/PULSE-Launcher/releases](https://github.com/YUouriii/PULSE-Launcher/releases)
+- Source code and issues: [github.com/YUouriii/PULSE-Launcher](https://github.com/YUouriii/PULSE-Launcher)
 
 ## Requirements
 

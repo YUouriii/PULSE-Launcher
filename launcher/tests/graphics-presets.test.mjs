@@ -1,10 +1,18 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { registerHooks } from 'node:module'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { launcherScript, modules, statements } from './launcher-source.mjs'
 import { defaultUpscalerMode, launchFields, outputSize, segmentedTitleControls } from '../src/controls.ts'
+
+registerHooks({
+  resolve(specifier, context, next) {
+    return next(specifier === './controls' ? specifier + '.ts' : specifier, context)
+  },
+})
+const { evaluateConfigFit, evaluateRamFit } = await import('../src/budget.ts')
 
 const source = modules.find(m => m.fileName === 'graphics-presets.ts')
 const names = ['runtimeInstallStatus', 'runtimePercent', 'drawRuntimeProgress', 'frameGenProvider', 'warnNeuralRendering', 'launchHook', 'selectedLaunchHook', 'unlockerRelevant', 'selectedFrameGenProvider', 'neuralRenderingWarning', 'settingValue', 'dlssFgStackState', 'renderPresetRow', 'graphicsSummary',
@@ -30,7 +38,7 @@ function fixture(arch = 'ampere') {
     values: { frame_rate: '40', motion_blur: 'on', depth_of_field: 'off', hdr: 'on', gamma: '10', panel_scale: '75%' },
     hdrSliderFields: [], writes: [], pendingSettingWrites: {}, packages: [], runtimesChecked: true,
     t, tx: t, listSeparator: () => ', ', esc: String, icons: {}, launchFields, consoleField: launchFields.find(f => f.key === 'console'),
-    isLaunchModified: () => false, defaultUpscalerMode, outputSize, segmentedTitleControls,
+    isLaunchModified: () => false, defaultUpscalerMode, outputSize, segmentedTitleControls, evaluateConfigFit, evaluateRamFit,
     isNvidiaGpu: () => arch !== 'rdna3', isBusyProcess: () => false, getFieldDimState: () => ({ disabled: false }),
     renderFitHint: () => '', renderResolutionSelectHtml: () => app.defaultResolutionLabel(),
     renderProfileSelect: () => '<select>',
@@ -72,10 +80,10 @@ test('all four graphics tiers preserve the console profile and personal choices 
     for (const key of ['desired_fps', 'graphics_quality_preset', 'first_person', 'resolution', ...Object.keys(personal)]) {
       assert.ok(!(key in pro), key)
     }
-    assert.equal(app.graphicsPresets().length, 4)
+    assert.equal(app.graphicsPresets().length, 5)
     for (const [id, mode, draw, density] of [
       ['max-fps', 'performance', '50%', '40%'], ['performance', 'balanced', '70%', '50%'],
-      ['balanced', 'quality', '80%', '75%'], ['quality', 'quality', '100%', '100%'],
+      ['balanced', 'quality', '80%', '75%'], ['quality', 'native', '100%', '100%'],
     ]) {
       app.values.lod_scale = '0.25'
       app.applyGraphicsPreset(id)
@@ -129,7 +137,7 @@ test('Undo restores only preset changes that have not been edited since', () => 
   assert.equal(app.values.texture_detail, '1 level down')
   assert.equal(app.settingValue('frame_generation'), 'default')
   assert.equal(app.values.crowd_density, '100%')
-  assert.deepEqual(app.writes.at(-1), { draw_scale: '90%', crowd_density: '100%', traffic_density: '100%' })
+  assert.deepEqual(app.writes.at(-1), { draw_scale: '90%', crowd_density: '100%', traffic_density: '100%', upscaler_mode: 'native', full_reflections: 'on' })
 })
 
 test('Undo remembers the values applied even if the caller reuses the edit', () => {
@@ -195,6 +203,46 @@ test('downgrading customized Pro removes each unchanged override and preserves p
   }
 })
 
+test('leaving Pro from the console row gives back the values chosen before Pro and keeps edits made under Pro', () => {
+  for (const id of ['series-x', 'series-s']) {
+    const app = fixture('blackwell')
+    app.tab = 'Settings'
+    app.config.launch.console = 'series-x'
+    const before = { ray_reconstruction: 'on', reflex: 'on', texture_streaming_quality: 'high', bvh_quality: 'high' }
+    Object.assign(app.values, before)
+    app.applyConsoleProfile('ps5-pro')
+    assert.equal(app.activeConsoleProfile(), 'ps5-pro')
+    assert.equal(app.settingValue('texture_streaming_quality'), 'medium')
+    app.values.water_quality = 'low'
+    app.applyConsoleProfile(id)
+    assert.equal(app.activeConsoleProfile(), id)
+    for (const [key, value] of Object.entries(before)) assert.equal(app.settingValue(key), value, key)
+    assert.equal(app.settingValue('water_quality'), 'low')
+    assert.equal(app.settingValue('tree_tessellation_enabled'), 'default')
+    assert.ok(!('water_quality' in app.writes.at(-1)))
+    app.undoGraphicsPreset()
+    assert.equal(app.activeConsoleProfile(), 'ps5-pro')
+    app.applyConsoleProfile(id)
+    // Given back once: a later way back to Pro does not reuse them.
+    assert.equal(app.settingValue('texture_streaming_quality'), 'default')
+  }
+})
+
+test('leaving Pro ignores the values saved before Pro in another profile or data folder', () => {
+  for (const change of [app => { app.config.activeProfile = 'Other' }, app => { app.config.paths.dataDir = 'other' }]) {
+    const app = fixture('blackwell')
+    app.tab = 'Settings'
+    app.config.launch.console = 'series-x'
+    Object.assign(app.values, { ray_reconstruction: 'on', texture_streaming_quality: 'high' })
+    app.applyConsoleProfile('ps5-pro')
+    change(app)
+    app.applyConsoleProfile('series-x')
+    assert.equal(app.activeConsoleProfile(), 'series-x')
+    assert.equal(app.settingValue('ray_reconstruction'), 'default')
+    assert.equal(app.settingValue('texture_streaming_quality'), 'default')
+  }
+})
+
 test('Radeon treats imported DLSS generation as Auto, limits it to 2× and keeps the saved preference for Undo', () => {
   const app = fixture('rdna3')
   app.hardware.vendorId = 0x1002
@@ -214,6 +262,74 @@ test('Radeon treats imported DLSS generation as Auto, limits it to 2× and keeps
   app.undoGraphicsPreset()
   assert.equal(app.values.frame_generator, 'dlss')
   assert.equal(app.values.frame_generation, '4x')
+})
+
+test('Tuned picks comfortable quality from VRAM, resolution and headroom', () => {
+  const app = fixture('blackwell')
+  Object.assign(app.hardware, { vramBytes: 8 * 2 ** 30, ramBytes: 16 * 2 ** 30, vendorId: 0x10de })
+  app.values = { frame_rate: '40', ray_reconstruction: 'on', frame_warp: 'on', motion_blur: 'on' }
+  app.packages = [{ id: 'streamline', status: 'Verified' }]
+  const tuned = app.graphicsPresets().find(item => item.id === 'tuned')
+  assert.equal(tuned.label, 'Tuned')
+  assert.equal(tuned.settings.upscaler, 'dlss')
+  assert.equal(tuned.settings.upscaler_mode, 'balanced')
+  assert.equal(tuned.settings.texture_detail, 'full')
+  assert.equal(tuned.settings.draw_scale, '80%')
+  assert.equal(tuned.settings.crowd_density, '65%')
+  assert.equal(tuned.settings.traffic_density, '65%')
+  assert.equal(tuned.settings.frame_generation, '2x')
+  // The title rejects a whole save batch over one unknown choice, so every
+  // preset must only use values its sliders actually offer.
+  const choicesOf = (name) => new Set([...title.split('const ' + name + ':')[1].split('];')[0]
+    .matchAll(/c\("([^"]+)"/g)].map(match => match[1]))
+  const drawChoices = choicesOf('DRAW_SCALE')
+  const densityChoices = choicesOf('DENSITY_SCALE')
+  for (const preset of app.graphicsPresets()) {
+    assert.ok(drawChoices.has(preset.settings.draw_scale), preset.id + ' draw ' + preset.settings.draw_scale)
+    assert.ok(densityChoices.has(preset.settings.crowd_density), preset.id + ' crowd ' + preset.settings.crowd_density)
+    assert.ok(densityChoices.has(preset.settings.traffic_density), preset.id + ' traffic ' + preset.settings.traffic_density)
+  }
+  const fit = evaluateConfigFit(app.hardware, app.config, { ...app.values, ...tuned.settings })
+  assert.equal(fit.verdict, 'fits')
+  assert.ok(fit.budget_gb - fit.estimated_gb >= fit.budget_gb * 0.1)
+  // Stronger hardware at a higher resolution gets higher quality settings.
+  Object.assign(app.hardware, { vramBytes: 16 * 2 ** 30, displayWidth: 2560, displayHeight: 1440 })
+  const high = app.graphicsPresets().find(item => item.id === 'tuned')
+  assert.equal(high.settings.upscaler_mode, 'quality')
+  assert.equal(high.settings.draw_scale, '90%')
+  assert.equal(high.settings.crowd_density, '75%')
+  // Lowering the VRAM budget trims texture quality to stay comfortable.
+  Object.assign(app.hardware, { vramBytes: 8 * 2 ** 30, displayWidth: 1920, displayHeight: 1080 })
+  app.config.launch.cardBudget = 5600
+  const tight = app.graphicsPresets().find(item => item.id === 'tuned')
+  assert.notEqual(tight.settings.texture_detail, 'full')
+  delete app.config.launch.cardBudget
+  // A small CPU caps the CPU-heavy detail even when the card is comfortable.
+  app.hardware.logicalCores = 4
+  const weak = app.graphicsPresets().find(item => item.id === 'tuned')
+  assert.equal(weak.settings.draw_scale, '60%')
+  assert.equal(weak.settings.crowd_density, '25%')
+  assert.equal(weak.settings.traffic_density, '25%')
+  app.hardware.logicalCores = 16
+  // A card too small for frame generation keeps it off instead of going over.
+  app.config.launch.cardBudget = 6600
+  const tiny = app.graphicsPresets().find(item => item.id === 'tuned')
+  assert.equal(tiny.settings.frame_generation, 'off')
+  delete app.config.launch.cardBudget
+  // Applying it keeps personal choices, matches its own card and can be undone.
+  app.applyGraphicsPreset('tuned')
+  assert.equal(app.graphicsPresets().find(app.matchesPreset).id, 'tuned')
+  assert.equal(app.values.ray_reconstruction, 'on')
+  assert.equal(app.values.frame_rate, '40')
+  assert.equal(app.values.motion_blur, 'on')
+  assert.equal(app.writes.at(-1).frame_generation, '2x')
+  app.undoGraphicsPreset()
+  assert.equal(app.settingValue('frame_generation'), 'default')
+  // Linux pins stay owned by the player.
+  app.config.linux = { pins: { upscaler_mode: 'performance', frame_generation: 'off' } }
+  const pinned = app.graphicsPresets().find(item => item.id === 'tuned')
+  assert.ok(!('upscaler_mode' in pinned.settings))
+  assert.ok(!('frame_generation' in pinned.settings))
 })
 
 test('Recommended settings clear Pro when switching to Series S and preserve ordinary Series X tweaks', async () => {
@@ -300,13 +416,13 @@ test('Graphics shows the active preset, gated Pro and a profile-scoped one-step 
   assert.match(html, /Quality preset.*Console profile/s)
   assert.match(html, /data-profile="balanced"/)
   assert.doesNotMatch(app.renderPresetRow(), /aria-checked="true"/)
-  assert.match(app.defaultResolutionLabel(), /Auto \(1920x1080\)/)
+  assert.match(app.defaultResolutionLabel(), /Auto \(1920×1080\)/)
   const { displayWidth, displayHeight } = app.hardware
   Object.assign(app.hardware, { displayWidth: 3840, displayHeight: 1600 })
   app.config.launch.ultrawide = true
-  assert.match(app.defaultResolutionLabel(), /Auto \(3840x1600\)/)
+  assert.match(app.defaultResolutionLabel(), /Auto \(3840×1600\)/)
   app.config.launch.ultrawide = false
-  assert.doesNotMatch(app.defaultResolutionLabel(), /3840x1600/)
+  assert.doesNotMatch(app.defaultResolutionLabel(), /3840×1600/)
   Object.assign(app.hardware, { displayWidth, displayHeight })
   const choices = [...html.matchAll(/data-seg-key="console" data-seg-value="([^"]+)"/g)].map(m => m[1])
   assert.deepEqual(choices, ['series-s', 'series-x', 'ps5-pro'])
@@ -393,9 +509,22 @@ test('INT8 install is offered once when DLSS uses it for both upscaling and fram
   assert.match(app.renderDlssRuntimeCallouts(), /data-runtime="dlss-int8"/)
 })
 
+test('the Frame Warp install offer follows the active generator and upscaler', () => {
+  const app = fixture()
+  app.hardware.vendorId = 0x10de
+  app.packages = [{ id: 'dlss-latewarp', status: 'Missing' }]
+  Object.assign(app.values, { frame_warp: 'on', upscaler: 'dlss', frame_generation: '2x', frame_generator: 'fsr' })
+  assert.equal(app.renderDlssRuntimeCallouts(), '')
+  app.values.frame_generator = 'dlss'
+  assert.match(app.renderDlssRuntimeCallouts(), /data-runtime="dlss-latewarp"/)
+  app.values.upscaler = 'off'
+  assert.equal(app.renderDlssRuntimeCallouts(), '')
+})
+
 test('experimental reset keeps curated Pro controls and targeted runtime installs track the GPU', () => {
   for (const arch of ['blackwell', 'ada']) {
     const app = fixture(arch)
+    app.hardware.vendorId = 0x10de
     app.applyConsoleProfile('ps5-pro')
     app.values.lod_scale = '2'
     assert.equal(app.experimentalOverrides().length, 1)

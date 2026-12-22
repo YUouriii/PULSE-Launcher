@@ -9,29 +9,35 @@
   font-variant-numeric: tabular-nums;
 }
 .fit-meter:is(.tight, .over) { --fit: var(--warn); }
-.fit-meter #vram-toggle {
+.fit-meter + .fit-meter { margin-top: 10px; }
+.fit-meter #vram-toggle,
+.fit-meter #ram-toggle {
   display: flex;
   align-items: center;
   width: 100%;
   border-radius: 4px;
   font: 500 15px/1.45 var(--font-sans);
 }
-#vram-toggle strong { font-weight: 700; }
+#vram-toggle strong,
+#ram-toggle strong { font-weight: 700; }
 .fit-range {
   margin-inline-start: auto;
   color: var(--fg-muted);
   white-space: nowrap;
 }
 .fit-range b { color: var(--fit); font-weight: 700; }
-#vram-toggle svg {
+#vram-toggle svg,
+#ram-toggle svg {
   width: 15px;
   height: 15px;
   margin-inline-start: 8px;
   color: var(--fg-muted);
   transition: transform 0.2s;
 }
-#vram-toggle:hover svg { color: var(--fg); }
-.fit-meter.open #vram-toggle svg { transform: rotate(180deg); }
+#vram-toggle:hover svg,
+#ram-toggle:hover svg { color: var(--fg); }
+.fit-meter.open #vram-toggle svg,
+.fit-meter.open #ram-toggle svg { transform: rotate(180deg); }
 
 .fit-track {
   position: relative;
@@ -82,5 +88,5 @@
 .fit-uses button[data-use]:hover { background: var(--surface); color: var(--fg); }
 .fit-uses bdi { color: var(--fg); font-weight: 600; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
-  .fit-track i, #vram-toggle svg { transition: none; }
+  .fit-track i, #vram-toggle svg, #ram-toggle svg { transition: none; }
 }

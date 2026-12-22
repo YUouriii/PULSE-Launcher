@@ -1,3 +1,5 @@
+import { evaluateConfigFit, evaluateRamFit } from './budget'
+import { outputSize } from './controls'
 import { t } from './i18n'
 import { flushSettingWrites, forkDefaultProfile, saveConfig } from './persistence'
 import { dlssFgStackState, isNvidiaGpu, settingValue } from './render'
@@ -11,15 +13,32 @@ export type GraphicsPreset = {
 }
 
 const profiles = [
-  { id: 'max-fps', label: 'Max FPS', mode: 'performance', draw: '50%', density: '40%',
-    hint: 'Highest FPS for 8 GB GPUs. Softer image.' },
+  { id: 'max-fps', label: 'Ultra Performance', mode: 'performance', draw: '50%', density: '40%',
+    sharpness: 'soft', reflections: 'off',
+    hint: 'Maximum FPS with aggressive performance-focused settings.' },
   { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
-    hint: 'Smooth FPS with clean visuals.' },
+    sharpness: 'sharp', reflections: 'off',
+    hint: 'Smooth gameplay with good visual quality.' },
   { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '80%', density: '75%',
-    hint: 'Best mix of sharpness and FPS.' },
-  { id: 'quality', label: 'Quality', mode: 'quality', draw: '100%', density: '100%',
-    hint: 'Full draw distance, crowds, and sharp upscaling.' },
+    sharpness: 'sharp', reflections: 'off',
+    hint: 'A sensible balance between performance and image quality.' },
+  { id: 'quality', label: 'Cinematic', mode: 'native', draw: '100%', density: '100%',
+    sharpness: 'sharp', reflections: 'on',
+    hint: 'Prioritize visual quality over maximum FPS.' },
 ]
+
+// Starting points for the hardware-aware preset, richest first. Each lower
+// step lowers the GPU load and keeps more headroom for comfortable play.
+// Only values the title accepts: an unknown choice rejects the whole save.
+const tunedTiers = [
+  { mode: 'quality', draw: '100%', density: '85%' },
+  { mode: 'quality', draw: '90%', density: '75%' },
+  { mode: 'balanced', draw: '80%', density: '65%' },
+  { mode: 'balanced', draw: '70%', density: '50%' },
+  { mode: 'performance', draw: '60%', density: '40%' },
+  { mode: 'performance', draw: '50%', density: '25%' },
+] as const
+const tunedTextures = ['full', '1 level down', '2 levels down'] as const
 
 // Adapted from recompdev/tequila v0.3.0 (49973e7, GPL-3.0) and LMB v0.6.3.
 // Only the console selector owns these detail overrides.
@@ -122,21 +141,91 @@ export function smartFrameGeneration(enabled = true): GraphicsPreset {
   }
 }
 
+// CPU-heavy detail: crowds, traffic and draw distance cost CPU time too, so a
+// small CPU caps them even when the card could show more. Every value is one
+// of the title's slider choices.
+function cpuDetail(logical: number): { draw?: string; density?: string } {
+  if (!logical) return {}
+  if (logical <= 4) return { draw: '60%', density: '25%' }
+  if (logical <= 6) return { draw: '70%', density: '40%' }
+  if (logical <= 8) return { draw: '80%', density: '50%' }
+  if (logical <= 12) return { density: '65%' }
+  return {}
+}
+
+function atMost(value: string, cap: string | undefined): string {
+  if (!cap) return value
+  const asked = parseInt(value, 10)
+  const limit = parseInt(cap, 10)
+  return Number.isFinite(limit) && asked > limit ? cap : value
+}
+
+function tunedSettings(nvidia: boolean, fg: ReturnType<typeof smartFrameGeneration>, pins: string[]): Values {
+  const hw = state.hardware
+  const cpu = cpuDetail(hw?.logicalCores ?? 0)
+  const build = (tier: typeof tunedTiers[number], texture: string): Values => {
+    const settings: Values = {
+      ...fg.settings,
+      upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: tier.mode,
+      texture_detail: texture, draw_scale: atMost(tier.draw, cpu.draw), lod_scale: 'default',
+      crowd_density: atMost(tier.density, cpu.density), traffic_density: atMost(tier.density, cpu.density),
+    }
+    for (const key of pins) delete settings[key]
+    return settings
+  }
+  if (!state.config?.launch || !hw?.vramBytes || hw.vramBytes <= 0) return build(tunedTiers[2], 'full')
+  const current = { ...state.values, ...(state.pendingSettingWrites ?? {}) }
+  const base = evaluateConfigFit(hw, state.config, current, state.vramObserved)
+  if (!base.budget_gb) return build(tunedTiers[2], 'full')
+  const [width, height] = outputSize(state.config.launch.console, state.config.launch.resolution, hw, state.config.launch.ultrawide)
+    .split('x').map(Number)
+  const pixels = width > 0 && height > 0 ? width * height : 1920 * 1080
+  // Hardware capacity relative to 1080p: budget per output pixel. This keeps
+  // higher resolutions and smaller cards from being pushed to their limits.
+  const ratio = base.budget_gb / (pixels / 2073600)
+  const rank = ratio >= 13 ? 0 : ratio >= 8 ? 1 : ratio >= 5.5 ? 2 : ratio >= 4 ? 3 : ratio >= 2.5 ? 4 : 5
+  const comfortable = (settings: Values) => {
+    const values = { ...current, ...settings }
+    const vram = evaluateConfigFit(hw, state.config, values, state.vramObserved)
+    if (vram.budget_gb <= 0 || vram.verdict !== 'fits') return false
+    if (vram.budget_gb - vram.estimated_gb < Math.max(vram.budget_gb * 0.1, 0.35)) return false
+    const ram = evaluateRamFit(hw, state.config, values)
+    return !ram || ram.verdict !== 'over'
+  }
+  const best = (withoutFrameGen: boolean): Values | undefined => {
+    for (let tier = rank; tier < tunedTiers.length; tier++) {
+      for (const texture of tunedTextures) {
+        const settings = build(tunedTiers[tier], texture)
+        if (withoutFrameGen && !pins.includes('frame_generation')) settings.frame_generation = 'off'
+        if (comfortable(settings)) return settings
+      }
+    }
+  }
+  // A card too small for the lightest quality tier keeps frame generation off
+  // rather than going over its budget.
+  return best(false) ?? best(true) ?? build(tunedTiers[tunedTiers.length - 1], '2 levels down')
+}
+
 export function graphicsPresets() {
   const nvidia = isNvidiaGpu()
   const fg = smartFrameGeneration()
   const pins = presetOverrides()
-  return profiles.map(profile => {
+  const tuned = {
+    id: 'tuned', label: 'Tuned', hint: 'Best quality for your PC without pushing it to the limit.',
+    launch: fg.launch, settings: tunedSettings(nvidia, fg, pins),
+  }
+  return [tuned, ...profiles.map(profile => {
     const settings: Values = {
       ...fg.settings,
       upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: profile.mode,
       texture_detail: profile.id === 'max-fps' ? '1 level down' : 'full',
+      texture_sharpness: profile.sharpness, full_reflections: profile.reflections,
       draw_scale: profile.draw, lod_scale: 'default',
       crowd_density: profile.density, traffic_density: profile.density,
     }
     for (const key of pins) delete settings[key]
     return { ...profile, launch: fg.launch, settings }
-  })
+  })]
 }
 
 // Frame generation is independently adjustable and runtime availability can change.
@@ -218,9 +307,29 @@ export function applyWithUndo(edit: GraphicsPreset, label: string, tier?: string
   views.refreshSettingsViewPreservingFocus()
 }
 
+// The saved values the console row's Pro replaced, given back once when the row leaves Pro.
+// Only keys still at their Pro value use them.
+let beforePro: { profile: string; dataDir: string; settings: Values } | undefined
+
 export function applyConsoleProfile(id: string): void {
   if (!['series-s', 'series-x', 'ps5-pro'].includes(id)) return
-  applyWithUndo(consoleProfileEdit(id), t('Console profile'))
+  if (state.hardwarePending || !state.settingsLoaded || state.editingProfile) return
+  const edit = consoleProfileEdit(id)
+  const entering = id === 'ps5-pro' && activeConsoleProfile() !== 'ps5-pro'
+  const replaced = entering ? presetUndo(edit).settings : undefined
+  const { activeProfile, paths: { dataDir } } = state.config
+  if (id !== 'ps5-pro' && beforePro?.profile === activeProfile && beforePro.dataDir === dataDir) {
+    // Only keys still at their Pro value are in the edit; edits made under Pro stay.
+    for (const key of Object.keys(edit.settings)) {
+      const value = beforePro.settings[key]
+      if (value && value !== 'default') edit.settings[key] = value
+    }
+    // Once: no control returns to Pro after the row leaves it, so later values would be stale.
+    beforePro = undefined
+  }
+  applyWithUndo(edit, t('Console profile'))
+  // After the edit, which may have forked the Default profile.
+  if (replaced) beforePro = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, settings: replaced }
 }
 
 export function applyGraphicsPreset(id: string): void {

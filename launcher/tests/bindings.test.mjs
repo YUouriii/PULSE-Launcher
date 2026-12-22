@@ -83,12 +83,16 @@ test('Play ending reloads the F10 mapping before an unrelated edit', async () =>
   const { state } = fixture()
   await state.refreshBindings()
   const calls = []
+  const reloaded = []
+  state.refreshSettings = () => reloaded.push('settings')
   state.invoke = (command, args) => {
     calls.push([command, structuredClone(args)])
     return { source: { path: 'data/bindings.ini', digest: 'f10' }, bindings: { keys: { A: ['X'] } }, error: null }
   }
   state.handleProcessStatus({ kind: 'play', active: false })
   await tick()
+  // Settings changed in the game's own menu are read back before any edit.
+  assert.deepEqual(reloaded, ['settings'])
   state.bindingsState.keys.B = ['C']
   await state.persistBindings()
   assert.deepEqual(calls.map(([op]) => op), ['load_bindings', 'save_bindings'])

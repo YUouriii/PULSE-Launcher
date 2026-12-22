@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 $version = '10.0.26100.7175'
 $url = "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.cpp/$version/microsoft.windows.sdk.cpp.$version.nupkg"
 $sha512 = '16NfM6svD+9ogOfL9QzGJf6f18T6rHRfPVKSnFuRLk7LwXbdC68ydNWdhJJZjTPxpP1zpyMN5tFwFJ39cMHGxQ=='
-$dir = Join-Path $env:RUNNER_TEMP ("vodka-dxc-" + [guid]::NewGuid())
+$dir = Join-Path $env:RUNNER_TEMP ("pulse-dxc-" + [guid]::NewGuid())
 $null = New-Item -ItemType Directory -Path $dir
 $archive = Join-Path $dir 'sdk.nupkg'
 curl.exe --fail --silent --show-error --retry 3 --output $archive $url

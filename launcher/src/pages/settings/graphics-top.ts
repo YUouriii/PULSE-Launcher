@@ -22,26 +22,59 @@ function verdict(fit: ConfigFit, preset?: string): string {
   return preset ? t('{0} fits your {1}', preset, gpu) : t('Your mix fits your {0}', gpu)
 }
 
+function presetArt(id: string): string {
+  const common = 'viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"'
+  switch (id) {
+    case 'tuned':
+      return `<svg ${common}><circle cx="24" cy="24" r="13"/><path d="M17.5 24.5l4.5 4.5 9-9"/></svg>`
+    case 'max-fps':
+      return `<svg ${common}><path d="M8 14h18M8 24h14M8 34h10"/><path d="M30 16l8 8-8 8"/><path d="M22 16l8 8-8 8" opacity=".55"/></svg>`
+    case 'performance':
+      return `<svg ${common}><path d="M10 34a14 14 0 1 1 28 0"/><path d="M24 34l7-7"/><circle cx="24" cy="34" r="1.8" fill="currentColor" stroke="none"/></svg>`
+    case 'balanced':
+      return `<svg ${common}><path d="M24 10v28"/><path d="M12 18h24"/><circle cx="16" cy="18" r="2.5"/><circle cx="32" cy="30" r="2.5"/><path d="M12 30h24"/></svg>`
+    case 'quality':
+      return `<svg ${common}><rect x="10" y="12" width="28" height="24" rx="2.5"/><path d="M16 18h6M16 30h16M26 18h6" opacity=".7"/><path d="M34 12v6h6" opacity=".55"/></svg>`
+    default:
+      return `<svg ${common}><path d="M10 16h28M10 24h28M10 32h28"/><circle cx="19" cy="16" r="2.8"/><circle cx="30" cy="24" r="2.8"/><circle cx="22" cy="32" r="2.8"/></svg>`
+  }
+}
+
 export function renderGraphicsTop(fit: ConfigFit): string {
   const presets = graphicsPresets()
   const current = presets.find(matchesPreset)
   const history = presetHistory(current?.id)
   const entry = current ?? presets.find(item => item.id === history?.id) ?? presets.find(item => item.id === 'balanced')!
   const pending = state.hardwarePending || !state.settingsLoaded
-  const art = (id: string) => `<canvas width="264" height="264" data-art="${id}" aria-hidden="true"></canvas>`
   const hint = renderFitHint(fit) + (history?.undo && !history.undo.launch.console
-    ? `<button type="button" class="link-btn" id="undo-preset" data-action="undo-preset">${tx('Undo')}</button>` : '')
-  return `<div class="verdict"><h1>${esc(verdict(fit, current && t(current.label)))}</h1>${hint}</div>
-    <div class="looks" role="radiogroup" aria-label="${tx('Quality preset')}">
-      ${presets.map(item => `<button type="button" class="look" role="radio" id="graphics-${item.id}"
+    ? `<button type="button" class="btn sm" id="undo-preset" data-action="undo-preset">${tx('Undo')}</button>` : '')
+  return `<div class="verdict"><p class="eyebrow">${tx('Graphics profile')}</p><h1>${esc(verdict(fit, current && t(current.label)))}</h1>${hint}</div>
+    <div class="gfx-presets" role="radiogroup" aria-label="${tx('Quality preset')}">
+      ${presets.map(item => `<button type="button" class="gfx-preset" role="radio" id="graphics-${item.id}"
         data-action="graphics-preset" data-profile="${item.id}" aria-checked="${item === current}"
-        tabindex="${item === entry ? 0 : -1}"${pending ? ' disabled' : ''}>${art(item.id)}<span>${tx(item.label)}</span></button>`).join('')}
-      <span class="look custom" role="radio" data-profile="custom" aria-disabled="true"
-        aria-checked="${!current && !pending}"><span>${tx('Custom')}</span></span>
+        tabindex="${item === entry ? 0 : -1}"${pending ? ' disabled' : ''}>
+        <div class="gfx-preset-icon">${presetArt(item.id)}</div>
+        <div class="gfx-preset-name">${tx(item.label)}</div>
+        <div class="gfx-preset-tagline">${tx(item.hint)}</div>
+      </button>`).join('')}
+      <span class="gfx-preset is-custom" role="radio" data-profile="custom" aria-disabled="true"
+        aria-checked="${!current && !pending}">
+        <div class="gfx-preset-icon">${presetArt('custom')}</div>
+        <div class="gfx-preset-name">${tx('Custom')}</div>
+        <div class="gfx-preset-tagline">${tx(customHint)}</div>
+      </span>
     </div>`
 }
 
 /** Describe a preset, or the player's own mix, in the side panel. */
+export function drawGraphicsTop(fit: ConfigFit, show: boolean): void {
+  const target = document.getElementById('graphics-top')
+  if (!target) return
+  target.hidden = !show
+  if (!show) return
+  target.innerHTML = renderGraphicsTop(fit)
+}
+
 export function showPreset(id?: string): void {
   const info = el('row-info')
   if (!info) return
@@ -60,66 +93,6 @@ export function showPreset(id?: string): void {
     <dl class="costs">${facts.map(([key, text]) => `<div><dt>${tx(settingCopy[key].label)}</dt><dd>${esc(text)}</dd></div>`).join('')}</dl>`
 }
 
-// The logo, coarser or finer like the picture each preset gives.
-const letter = 'M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z'
+export function drawArt(): void { /* replaced by SVG preset icons */ }
 
-function drawArt(): void {
-  const path = new Path2D(letter)
-  for (const canvas of document.querySelectorAll<HTMLCanvasElement>('.look canvas')) {
-    const context = canvas.getContext('2d')
-    const id = canvas.dataset.art!
-    const size = canvas.width
-    const grid = id === 'max-fps' ? 11 : id === 'performance' ? 20 : size
-    const source = document.createElement('canvas')
-    source.width = source.height = grid
-    const draw = source.getContext('2d', { willReadFrequently: grid < size })
-    if (!context || !draw) continue
-    const look = canvas.closest<HTMLElement>('.look')!
-    const color = getComputedStyle(look).color
-    const alpha = look.getAttribute('aria-checked') === 'true' ? 0.24 : 0.15
-    draw.scale(grid / 330, grid / 330)
-    draw.translate(-604, -575)
-    draw.fillStyle = draw.strokeStyle = color
-    draw.fill(path)
-    if (id === 'quality') {
-      draw.save()
-      draw.clip(path)
-      draw.globalCompositeOperation = 'destination-out'
-      draw.lineWidth = 5
-      draw.beginPath()
-      for (let x = -40; x < 60; x++) {
-        draw.moveTo(560 + x * 15, 900)
-        draw.lineTo(640 + x * 15, 560)
-      }
-      draw.stroke()
-      draw.restore()
-      draw.lineWidth = 7
-      draw.stroke(path)
-    }
-    context.clearRect(0, 0, size, size)
-    context.globalAlpha = alpha
-    if (grid === size) {
-      context.drawImage(source, 0, 0)
-      continue
-    }
-    const pixels = draw.getImageData(0, 0, grid, grid).data
-    const step = size / grid
-    context.fillStyle = color
-    for (let x = 0; x < grid; x++) {
-      for (let y = 0; y < grid; y++) {
-        const cover = pixels[(y * grid + x) * 4 + 3] / 255
-        if (cover <= 0.12) continue
-        context.globalAlpha = alpha * cover
-        context.fillRect(x * step + 0.5, y * step + 0.5, step - 1.5, step - 1.5)
-      }
-    }
-  }
-}
-
-export function drawGraphicsTop(fit: ConfigFit, show: boolean): void {
-  const host = el('graphics-top')
-  if (!host) return
-  host.hidden = !show
-  replaceContent(host, show ? renderGraphicsTop(fit) : '')
-  if (show) drawArt()
-}
+export function paintPresetCard(item: string): void { void item }

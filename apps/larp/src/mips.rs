@@ -1753,7 +1753,19 @@ extern "system" fn init_loaded(texture: u64, map: u64) -> u64 {
 /// (+0x18 is left as the title leaves it).
 extern "system" fn release(texture: u64) -> u64 {
     let t = at();
-    let c = &t.m.calls;
+    // SAFETY: the title passes a live texture and consumes the parts synchronously.
+    unsafe {
+        release_with(texture, |parts| {
+            t.call1(t.m.calls.release_parts, parts.at() as u64);
+        });
+    }
+    0
+}
+
+/// # Safety
+/// The texture and any depth attributes must be live and writable for
+/// the duration of the title's release. The callback must consume the parts.
+unsafe fn release_with(texture: u64, release_parts: impl FnOnce(&Block<32>)) {
     let tex = texture as usize;
     // SAFETY: the title's texture, its attribute list and functions; the
     // parts block lives through the call.
@@ -1810,14 +1822,15 @@ extern "system" fn release(texture: u64) -> u64 {
             if private && get::<u8>(tex + 0x45) & 4 != 0 {
                 // 0x144FB04F0, 0x144FB0500: VirtualFree(address, 0,
                 // MEM_RELEASE) through the title's import.
-                let at = t.call2(c.cpu_address_of, memory, get::<u64>(tex + 0x20));
+                let t = at();
+                let at = t.call2(t.m.calls.cpu_address_of, memory, get::<u64>(tex + 0x20));
                 let free: extern "system" fn(u64, u64, u32) -> i32 =
                     std::mem::transmute(get::<usize>(t.g(t.m.globals.virtual_free)));
                 free(at, 0, 0x8000);
             }
         }
         // 0x144FB04BC
-        t.call1(c.release_parts, parts.at() as u64);
+        release_parts(&parts);
         put::<u64>(tex + 0x20, 0);
         if layer::is_loaded(memory) {
             layer::field_names(memory, false);
@@ -1825,7 +1838,6 @@ extern "system" fn release(texture: u64) -> u64 {
             ROWS_MISSING.lock().unwrap_or_else(|e| e.into_inner()).remove(&memory);
         }
     }
-    0
 }
 
 /// The texture's loaded handle: its address ([`texture_address`]) when
@@ -2729,6 +2741,41 @@ mod row_tests {
         });
         layer::field_names(handle, true);
         handle
+    }
+
+    #[test]
+    fn release_flag40_keeps_borrowed_memory_and_releases_the_object() {
+        for (flags, memory, object) in [(0, 123, 9), (0x40, 0, 7), (0x40, 123, 0), (0x40, 456, 9)] {
+            let mut tex = Block::<0x50>::new();
+            tex.0[0x44] = flags;
+            tex.u64(0x18, memory);
+            tex.u64(0x20, object);
+            let mut released = None;
+            // SAFETY: a complete non-depth fixture without an owned GPU address.
+            unsafe {
+                release_with(tex.at_mut() as u64, |parts| {
+                    released = Some((parts.get64(0), parts.get64(8)));
+                });
+            }
+            assert_eq!(released, Some((object, 0)));
+            assert_eq!(tex.get64(0x18), memory);
+            assert_eq!(tex.get64(0x20), 0);
+        }
+        assert!(WARNED[Warn::ReleaseFlag40 as usize].load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn release_flag40_drops_the_loaded_field_reference_after_parts() {
+        let handle = loaded(&[1; 32], 32);
+        let mut tex = Block::<0x50>::new();
+        tex.0[0x44] = 0x40;
+        tex.u64(0x18, handle);
+        // SAFETY: non-depth fixture with a live loaded handle and no owned address.
+        unsafe {
+            release_with(tex.at_mut() as u64, |_| assert!(layer::is_loaded(handle)));
+        }
+        assert!(!layer::is_loaded(handle));
+        assert_eq!(tex.get64(0x18), handle);
     }
 
     #[test]

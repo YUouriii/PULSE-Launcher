@@ -17,7 +17,7 @@ const pr = (number, extra) => ({
 })
 const dirty = pr(1, { mergeable: false, mergeable_state: 'dirty' })
 const marker = (tag, n = 0, login = 'github-actions[bot]') => ({
-  user: { login }, created_at: at(n), body: `<!-- vodka:${tag} -->\n`,
+  user: { login }, created_at: at(n), body: `<!-- pulse:${tag} -->\n`,
 })
 const warned = marker('limit warn')
 const conflict = marker('conflict warn abc')
@@ -74,7 +74,7 @@ test('dry runs never comment or close even with expired bot warnings', async () 
 
 test('keep oldest three including drafts, warn newest first, close only after 72h', async () => {
   const enforce = 'true'
-  const warning = '<!-- vodka:limit warn -->'
+  const warning = '<!-- pulse:limit warn -->'
   assert.deepEqual(await simulate({ enforce }), [[5, warning], [4, warning]])
   const comments = { 4: [warned], 5: [warned] }
   assert.deepEqual(await simulate({ enforce, comments, now: 71.99 }), [])
@@ -123,7 +123,7 @@ test('conflict markers round-trip, late comments stop closure even if PR metadat
   const history = []
   for (const [now, tag] of [[0, 'warn'], [120, 'reminder']]) {
     const [[, body]] = await simulate({ ...options, now, comments: history })
-    assert.equal(body, `<!-- vodka:conflict ${tag} abc -->`)
+    assert.equal(body, `<!-- pulse:conflict ${tag} abc -->`)
     history.push({ user: { login: 'github-actions[bot]' }, created_at: at(now), body })
   }
   const afterReply = [...history, { user: author, body: 'Working on this', created_at: at(167) }]
@@ -133,11 +133,11 @@ test('conflict markers round-trip, late comments stop closure even if PR metadat
 })
 
 test('only a maintainer command creates a manual notice and it is idempotent', async () => {
-  const payload = { issue: pr(1), action: 'created', comment: { id: 42, user: { login: 'bob' }, body: '/vodka needs-update' } }
+  const payload = { issue: pr(1), action: 'created', comment: { id: 42, user: { login: 'bob' }, body: '/pulse needs-update' } }
   const opts = { enforce: 'true', payload, rows: [pr(1)] }
   assert.deepEqual(await simulate(opts), [])
   opts.roles = { bob: 'write' }
-  assert.deepEqual(await simulate(opts), [[1, '<!-- vodka:triage 42 -->']])
+  assert.deepEqual(await simulate(opts), [[1, '<!-- pulse:triage 42 -->']])
   assert.deepEqual(await simulate({ ...opts, comments: [marker('triage 42')], now: 500 }), [])
 })
 
@@ -145,9 +145,9 @@ test('a scheduled sweep restarts both grace periods on reopening at the same SHA
   const events = { 4: [{ event: 'reopened', created_at: at(200) }] }
   const opts = { enforce: 'true', events, now: 210 }
   assert.deepEqual(await simulate({ ...opts, rows: [pr(1), pr(2), pr(3), pr(4)], comments: { 4: [warned] } }),
-    [[4, '<!-- vodka:limit warn -->']])
+    [[4, '<!-- pulse:limit warn -->']])
   assert.deepEqual(await simulate({ ...opts, rows: [{ ...dirty, number: 4 }], comments: [conflict, reminder] }),
-    [[4, '<!-- vodka:conflict warn abc -->']])
+    [[4, '<!-- pulse:conflict warn abc -->']])
 })
 
 test('distinguish a delayed PR timestamp from a genuine reply', () => {

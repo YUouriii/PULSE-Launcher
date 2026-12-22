@@ -181,7 +181,7 @@
 }
 
 .actionbar {
-  background: var(--panel);
+  background: var(--bg);
 }
 
 code,

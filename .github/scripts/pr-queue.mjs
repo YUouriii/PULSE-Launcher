@@ -331,7 +331,7 @@ export function report({ repository, generated, rows }) {
 
 const isMain = import.meta.main ?? (Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href)
 if (isMain) {
-  const repository = process.env.GITHUB_REPOSITORY || 'skuza-oss/vodka'
+  const repository = process.env.GITHUB_REPOSITORY || 'YUouriii/PULSE-Launcher'
   const api = (args, input) => JSON.parse(execFileSync('gh', ['api', ...args],
     { input, encoding: 'utf8', timeout: 45000, maxBuffer: 16 * 1024 * 1024 }))
   try {

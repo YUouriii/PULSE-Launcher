@@ -12,7 +12,7 @@ ID = "aaaaaaaaaaaa-20261216112233"
 SHADOW = "191ecaed66eea3b1.compute.dxil"
 
 def pack(dist):
-    root = dist / "vodka-win64"
+    root = dist / "pulse-win64"
     with zipfile.ZipFile(dist / ZIP, "w") as archive:
         for file in proof.tree(root):
             archive.write(file, file.relative_to(root).as_posix())
@@ -21,7 +21,7 @@ def pack(dist):
     return dist / ZIP
 
 def distribution(dist):
-    root = dist / "vodka-win64"
+    root = dist / "pulse-win64"
     dist.mkdir()
     f.package(root)
     for name in STATIC:
@@ -29,7 +29,7 @@ def distribution(dist):
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(b"fixture")
     for name in TOOLS:
-        (root / name).write_bytes(("inert VODKA-BUILD-ID:" + ID + ";").encode())
+        (root / name).write_bytes(("inert PULSE-BUILD-ID:" + ID + ";").encode())
     for name in ["base.dxil", "nvidia-od/test.dxil"]:
         path = root / "shader-replace" / name
         path.rename(path.with_name(SHADOW))
@@ -64,7 +64,7 @@ class Release(Offline):
             clean_build_log(good.replace(ID, "other"), pkg)
 
     def test_suite_environment(self):
-        key = "VODKA_SHADER_REPLACE_DIR"
+        key = "PULSE_SHADER_REPLACE_DIR"
         logs = ["test result: ok. 3 passed;", "Release packaging checks passed.", "get-runtimes tests passed."]
         with patch.dict(os.environ, {key: "inherited"}), patch("__main__.native", side_effect=logs) as run, \
                 patch("__main__.cargo_suite") as suite:
@@ -77,14 +77,14 @@ class Release(Offline):
         for call in suite.call_args_list:
             name, _, _, env, _ = call.args
             if name == "v072_cache_compat":
-                self.assertEqual(env[key], str(self.root / "vodka-win64/shader-replace"))
+                self.assertEqual(env[key], str(self.root / "pulse-win64/shader-replace"))
             else:
                 self.assertNotIn(key, env)
 
     def test_release_failures_name_check(self):
         dist = self.root / "dist"
         archive = distribution(dist)
-        tree = dist / "vodka-win64"
+        tree = dist / "pulse-win64"
         for name in ("README.md", "CHANGELOG.md", "LICENSE"):
             shutil.copyfile(REPO / name, tree / name)
         pack(dist)
@@ -118,7 +118,7 @@ class Release(Offline):
             self.assertEqual((code, doc["exitCode"], doc["verdict"]), (2, 2, "INVALID"))
             self.assertEqual(doc["reasons"], ["release/" + check], doc["checks"])
             self.assertEqual(doc["checks"][-1]["id"], check)
-        for file in (archive, tree / "vodka.exe", tree / "shader-replace/nvidia-od" / SHADOW):
+        for file in (archive, tree / "pulse.exe", tree / "shader-replace/nvidia-od" / SHADOW):
             original = file.read_bytes()
             file.write_bytes(original + b"x")
             rejected(CASES["REBUILD"]["reason"])
@@ -147,14 +147,14 @@ class Release(Offline):
         dist = self.root / "dist"
         archive = distribution(dist)
         inc = dist / "delete.nsh"
-        inc.write_text('Delete "$INSTDIR\\vodka.exe"\n')
+        inc.write_text('Delete "$INSTDIR\\pulse.exe"\n')
         icon = REPO / "launcher/src-tauri/icons/icon.ico"
-        native([nsis, "/V2", "/DVERSION=0.7.8", f"/DPAYLOAD={dist / 'vodka-win64'}",
+        native([nsis, "/V2", "/DVERSION=0.7.8", f"/DPAYLOAD={dist / 'pulse-win64'}",
                 f"/DICON={icon}", f"/DOUTFILE={dist / SETUP}", f"/DUNINSTALL_FILES={inc}",
-                SCRIPTS / "vodka-setup.nsi"], cwd=dist)
+                SCRIPTS / "pulse-setup.nsi"], cwd=dist)
         pack(dist)
         installer(dist, inspect_package(archive, f.REV, "0.7.8", True))
-        (dist / "vodka-win64/LICENSE").write_text("rebuilt")
+        (dist / "pulse-win64/LICENSE").write_text("rebuilt")
         pack(dist)
         with self.assertRaises(ValueError):
             installer(dist, inspect_package(archive, f.REV, "0.7.8", True))
@@ -232,7 +232,7 @@ class Release(Offline):
         def inspect():
             return inspect_package(path, f.REV, "0.7.8", True)
         original = inspect()
-        folder = dist / "vodka-win64"
+        folder = dist / "pulse-win64"
         sumsfile = dist / "SHA256SUMS.txt"
         correct = sumsfile.read_bytes()
         for bad in [correct + correct, correct.splitlines()[0], correct + b"extra\n", b"0"*64 + correct[64:]]:
@@ -259,7 +259,7 @@ class Release(Offline):
         self.assertEqual(CASES["REBUILD"]["exitCode"], 2)
 
     def test_markers(self):
-        marker = b"VODKA-BUILD-ID:" + ID.encode() + b";"
+        marker = b"PULSE-BUILD-ID:" + ID.encode() + b";"
         self.assertEqual(build_id(marker * 2), ID)
         for bad in [marker[:-1], marker + marker.replace(b"aa", b"ab"), b"fixture"]:
             with self.assertRaises(ValueError):
@@ -303,7 +303,7 @@ class Release(Offline):
 
     def test_comparison_replay(self):
         p = dict(comparisons=[], reviews=[])
-        for i, track in enumerate(("vodka-gate", "vodka-rain-gate")):
+        for i, track in enumerate(("pulse-gate", "pulse-rain-gate")):
             a, b = [f.run(self.root / (track + role), n + i * 2, role, track=track)
                     for n, role in enumerate(("A", "B"), 1)]
             doc = f.cmp.compare(a, b, root=self.root)

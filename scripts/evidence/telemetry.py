@@ -1,4 +1,4 @@
-"""Replay exact, process-bound VODKA_EVIDENCE records. Rounded summaries are insufficient."""
+"""Replay exact, process-bound PULSE_EVIDENCE records. Rounded summaries are insufficient."""
 import re
 import sys
 from pathlib import Path
@@ -15,7 +15,7 @@ ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 ERROR = re.compile(r"\b(?:error|panic(?:ked)?|fatal)\b|DXGI_ERROR_|device (?:lost|removed)|"
                    r"shader replacement (?:interface )?refused|\b[1-9]\d* replacements refused|"
                    r"\border_violations\s*=\s*[1-9]|indirect execution: dropped", re.I)
-MARKER = "VODKA_EVIDENCE "
+MARKER = "PULSE_EVIDENCE "
 
 
 def counter(row, key):
@@ -42,7 +42,7 @@ def records(root, refs):
                     "duplicate, unordered or contradictory telemetry")
             rows[qpc] = row
             previous = qpc
-    require(rows, "missing exact VODKA_EVIDENCE telemetry")
+    require(rows, "missing exact PULSE_EVIDENCE telemetry")
     return [rows[t] for t in sorted(rows)]
 
 

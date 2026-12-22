@@ -1,4 +1,4 @@
-Adapted from t3dotgg/tstack by Theo Browne for VODKA.
+Adapted from t3dotgg/tstack by Theo Browne for PULSE.
 Source: https://github.com/t3dotgg/tstack/tree/1b7c50ecfdd85154180fa0282a75a7f635ea451e/skills
 Applies to full-stop, full-send, council, sol-loop, file-pr,
 leaving-pr-comments, takeover, modernize, babysit-pr and catch-up.

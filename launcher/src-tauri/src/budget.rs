@@ -261,6 +261,7 @@ mod tests {
             vendor_id: None,
             device_id: None,
             vram_bytes: (memory > 0.0).then_some((memory * 1_073_741_824.0) as usize),
+            ram_bytes: Some(16 << 30),
             display_width: None,
             display_height: None,
             logical_cores: 8,

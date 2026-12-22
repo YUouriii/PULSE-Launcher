@@ -16,10 +16,10 @@ const notice = {
 function plan(pr, excess, comments, now, reopened = false) {
   const actions = []
   const markers = comments.filter(c => c.user?.login === bot).reverse()
-  const last = key => markers.find(c => c.body?.startsWith('<!-- vodka:' + key + ' '))
+  const last = key => markers.find(c => c.body?.startsWith('<!-- pulse:' + key + ' '))
   const limit = last('limit')
   const conflict = last('conflict')
-  const warned = limit?.body.startsWith('<!-- vodka:limit warn -->')
+  const warned = limit?.body.startsWith('<!-- pulse:limit warn -->')
   if (excess) {
     if (!warned || reopened) actions.push('limit')
     else if (now - Date.parse(limit.created_at) >= 72 * hour) return ['closeLimit']
@@ -27,11 +27,11 @@ function plan(pr, excess, comments, now, reopened = false) {
 
   // GitHub calculates mergeability asynchronously. Only an explicit conflict counts.
   if (pr.mergeable === true) {
-    if (conflict && !conflict.body.startsWith('<!-- vodka:conflict clear -->')) actions.push('clearConflict')
+    if (conflict && !conflict.body.startsWith('<!-- pulse:conflict clear -->')) actions.push('clearConflict')
   } else if (pr.mergeable === false && pr.mergeable_state === 'dirty') {
     const head = pr.head.sha
-    const reminded = conflict?.body.startsWith(`<!-- vodka:conflict reminder ${head} -->`)
-    if (reopened || !(reminded || conflict?.body.startsWith(`<!-- vodka:conflict warn ${head} -->`))) {
+    const reminded = conflict?.body.startsWith(`<!-- pulse:conflict reminder ${head} -->`)
+    if (reopened || !(reminded || conflict?.body.startsWith(`<!-- pulse:conflict warn ${head} -->`))) {
       actions.push('conflict')
     } else {
       const sent = Date.parse(conflict.created_at)
@@ -76,7 +76,7 @@ async function run(github, context, enforce, now = Date.now(), trusted = vouched
   // Scheduled sweeps must also see reopens, even at the same head SHA.
   async function history(issue) {
     const comments = await list(issues.listComments, issue)
-    if (!comments.some(c => c.user?.login === bot && c.body?.startsWith('<!-- vodka:'))) return comments
+    if (!comments.some(c => c.user?.login === bot && c.body?.startsWith('<!-- pulse:'))) return comments
     const events = await list(issues.listEvents, issue)
     const reopened = events.filter(e => e.event === 'reopened')
       .reduce((last, e) => Math.max(last, Date.parse(e.created_at)), -Infinity)
@@ -100,8 +100,8 @@ async function run(github, context, enforce, now = Date.now(), trusted = vouched
       const actions = plan(pr, excess, comments, now, reopened)
       const command = payload.comment
       if (event?.number === number && payload.action === 'created' &&
-          command?.body?.trim() === '/vodka needs-update' && await maintainer(command.user.login) &&
-          !comments.some(c => c.user?.login === bot && c.body?.startsWith(`<!-- vodka:triage ${command.id} -->`))) {
+          command?.body?.trim() === '/pulse needs-update' && await maintainer(command.user.login) &&
+          !comments.some(c => c.user?.login === bot && c.body?.startsWith(`<!-- pulse:triage ${command.id} -->`))) {
         actions.push('triage')
       }
       const tags = {
@@ -113,7 +113,7 @@ async function run(github, context, enforce, now = Date.now(), trusted = vouched
         console.log(`#${number} ${enforce === 'true' ? 'apply' : 'dry run'} ${action}`)
         if (enforce !== 'true') continue
         if (!action.startsWith('close')) {
-          await issues.createComment({ ...issue, body: `<!-- vodka:${tags[action]} -->\n${notice[action]}` })
+          await issues.createComment({ ...issue, body: `<!-- pulse:${tags[action]} -->\n${notice[action]}` })
           continue
         }
         // Recheck immediately before closing. A stale sweep must not close an

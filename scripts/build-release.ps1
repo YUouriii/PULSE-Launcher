@@ -1,20 +1,20 @@
 <#
 .SYNOPSIS
-Builds and packages the portable Windows x64 release (vodka.exe and vodka-launcher.exe).
+Builds and packages the portable Windows x64 release (pulse.exe and pulse-launcher.exe).
 .DESCRIPTION
 Both programs are built from the current checkout with a fresh build ID (commit + time) that is
 compiled into them (apps/larp/build.rs, launcher/src-tauri/build.rs). Before and after zipping,
 the script checks that both executables carry that ID, so an executable left over from an
 earlier build or another target folder can never be packaged (v0.4.14 shipped a stale
-vodka.exe that way). It also refuses a checkout with uncommitted changes and versions that
+pulse.exe that way). It also refuses a checkout with uncommitted changes and versions that
 disagree between the launcher manifests and CHANGELOG.md.
 .PARAMETER TargetDir
 Cargo output directory. Defaults to CARGO_TARGET_DIR, then the checkout's target directory.
 The launcher is built into <TargetDir>\launcher.
 .PARAMETER PgoProfdata
-Merged LLVM profile for vodka.exe only. The runtime toolchain needs llvm-tools to verify it.
+Merged LLVM profile for pulse.exe only. The runtime toolchain needs llvm-tools to verify it.
 .PARAMETER Toolchain
-Optional rustup toolchain for vodka.exe only (for example, stable).
+Optional rustup toolchain for pulse.exe only (for example, stable).
 .PARAMETER SkipBuild
 Packages existing builds. Both must carry a build ID of the current commit, from the same run
 of this script.
@@ -23,7 +23,7 @@ For packaging tests with dummy executables only. Requires -SkipBuild.
 .PARAMETER SkipInstaller
 Builds only portable packages and removes any previous installer from dist.
 .PARAMETER WithLinux
-Also package vodka-linux-x86_64.tar.gz for Wine or Proton using Python 3.10+ on PATH.
+Also package pulse-linux-x86_64.tar.gz for Wine or Proton using Python 3.10+ on PATH.
 Omitting this switch removes any previous Linux archive from dist.
 .PARAMETER LinuxLauncher
 Path to the native x86-64 Tauri launcher from a trusted Linux build of this commit.
@@ -35,7 +35,7 @@ With -SkipBuild the staged Windows executables provide the identity.
 .PARAMETER AllowDirty
 Packages a checkout with uncommitted changes, including untracked files (test builds only).
 .EXAMPLE
-.\scripts\build-release.ps1 -TargetDir ..\vodka-fat
+.\scripts\build-release.ps1 -TargetDir ..\pulse-fat
 .EXAMPLE
 .\scripts\build-release.ps1 -Toolchain stable -PgoProfdata path\to\merged.profdata
 #>
@@ -194,10 +194,10 @@ function Find-Makensis {
     throw 'NSIS makensis.exe could not be found. Install NSIS, set MAKENSIS, or pass -SkipInstaller.'
 }
 
-# The build IDs (`VODKA-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
+# The build IDs (`PULSE-BUILD-ID:<commit12>-<yyyyMMddHHmmss>;`) found in an executable's bytes.
 function Get-BuildIds([byte[]]$Bytes) {
     $text = [Text.Encoding]::GetEncoding(28591).GetString($Bytes)
-    @([regex]::Matches($text, 'VODKA-BUILD-ID:([0-9a-f]{12}-\d{14});') | ForEach-Object { $_.Groups[1].Value } |
+    @([regex]::Matches($text, 'PULSE-BUILD-ID:([0-9a-f]{12}-\d{14});') | ForEach-Object { $_.Groups[1].Value } |
         Select-Object -Unique)
 }
 
@@ -314,7 +314,7 @@ if ($WithLinux) {
     }
 }
 
-$exe = Join-Path $TargetDir "$targetTriple\release\vodka.exe"
+$exe = Join-Path $TargetDir "$targetTriple\release\pulse.exe"
 $launcherExe = Join-Path $launcherTargetDir 'release\larp-launcher.exe'
 
 if ($SkipBuild) {
@@ -359,7 +359,7 @@ if ($SkipBuild) {
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs install --frozen-lockfile }
     Invoke-Build $launcherDir $uiEnv { & $pnpm @pnpmArgs run build }
 
-    # vodka.exe: fat LTO and one codegen unit, as the published builds are.
+    # pulse.exe: fat LTO and one codegen unit, as the published builds are.
     $selector = @(if ($Toolchain) { "+$Toolchain" })
     $flags = @('-C', 'target-cpu=x86-64-v3')
     if ($PgoProfdata) { $flags += @('-C', "profile-use=$PgoProfdata") }
@@ -370,7 +370,7 @@ if ($SkipBuild) {
         CARGO_TARGET_DIR = $TargetDir
         CARGO_PROFILE_RELEASE_LTO = 'fat'
         CARGO_PROFILE_RELEASE_CODEGEN_UNITS = '1'
-        VODKA_BUILD_ID = $buildId
+        PULSE_BUILD_ID = $buildId
     }
     # Cargo splits RUSTFLAGS on whitespace, even inside quotes.
     if ($PgoProfdata -match '\s') {
@@ -397,11 +397,11 @@ if ($SkipBuild) {
         RUSTFLAGS = $null
         CARGO_ENCODED_RUSTFLAGS = $null
         CARGO_TARGET_DIR = $launcherTargetDir
-        VODKA_BUILD_ID = $buildId
+        PULSE_BUILD_ID = $buildId
     } { cargo build --release --locked }
 }
 
-Assert-BuildId 'vodka.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
+Assert-BuildId 'pulse.exe' ([IO.File]::ReadAllBytes($exe)) $buildId
 if (-not $SkipManifestCheck) {
     $cleanEnv = @{}
     foreach ($variable in Get-ChildItem Env: | Where-Object Name -Like 'LARP_*') {
@@ -411,11 +411,11 @@ if (-not $SkipManifestCheck) {
         $PSNativeCommandUseErrorActionPreference = $false
         & $exe shader-key
         if ($LASTEXITCODE -ne 0) {
-            throw "vodka.exe shader-key failed (exit $LASTEXITCODE). The embedded translation manifest is stale or invalid. Regenerate it with shader-manifest and rebuild vodka.exe before packaging."
+            throw "pulse.exe shader-key failed (exit $LASTEXITCODE). The embedded translation manifest is stale or invalid. Regenerate it with shader-manifest and rebuild pulse.exe before packaging."
         }
     }
 }
-Assert-BuildId 'vodka-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
+Assert-BuildId 'pulse-launcher.exe' ([IO.File]::ReadAllBytes($launcherExe)) $buildId
 
 # build.rs writes shader output below the checkout, independent of CARGO_TARGET_DIR.
 $shaderSource = Join-Path $repo 'shaders\replace'
@@ -517,17 +517,17 @@ if ($actualShaderPack -cne $pinnedShaderPack) {
     throw "SHADER_PACK_SHA256 in '$pcsetupPath' ($pinnedShaderPack) disagrees with compiled shader-replace ($actualShaderPack). Update SHADER_PACK_SHA256 before packaging."
 }
 
-$package = 'vodka-win64'
+$package = 'pulse-win64'
 $zipName = "$package.zip"
-$setupName = 'VODKA-Setup.exe'
-$linuxName = 'vodka-linux-x86_64.tar.gz'
+$setupName = 'PULSE-Setup.exe'
+$linuxName = 'pulse-linux-x86_64.tar.gz'
 $dist = Join-Path $repo 'dist'
 $release = Join-Path $dist $package
 $stage = Join-Path $dist ('.release-' + [guid]::NewGuid().ToString('N') + '.part')
 $payload = Join-Path $stage $package
 $backup = Join-Path $stage 'previous'
 
-$rootFiles = @('vodka.exe', 'vodka-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
+$rootFiles = @('pulse.exe', 'pulse-launcher.exe', 'LICENSE', 'README.md', 'CHANGELOG.md')
 $subfolders = @{
     'linux' = '^((setup|run|common)\.sh|README\.md)$'
     'scripts' = '^get-runtimes\.ps1$'
@@ -589,8 +589,8 @@ try {
     foreach ($folder in $subfolders.Keys) {
         New-Item -ItemType Directory -Path (Join-Path $payload $folder) | Out-Null
     }
-    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'vodka.exe')
-    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'vodka-launcher.exe')
+    Copy-Item -LiteralPath $exe -Destination (Join-Path $payload 'pulse.exe')
+    Copy-Item -LiteralPath $launcherExe -Destination (Join-Path $payload 'pulse-launcher.exe')
     foreach ($name in $copies.Keys) {
         Copy-Item -LiteralPath (Join-Path $repo $copies[$name]) -Destination (Join-Path $payload $name)
     }
@@ -612,7 +612,7 @@ try {
     Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = Join-Path $stage $zipName
-    $entryNames = @('vodka.exe', 'vodka-launcher.exe') + @($copies.Keys) +
+    $entryNames = @('pulse.exe', 'pulse-launcher.exe') + @($copies.Keys) +
         @($shaderFiles.Keys | ForEach-Object { "shader-replace/$_" })
     $archive = [IO.Compression.ZipFile]::Open($zip, [IO.Compression.ZipArchiveMode]::Create)
     try {
@@ -631,7 +631,7 @@ try {
         foreach ($entry in $archive.Entries) { $entries[$entry.FullName] = $entry }
         $missing = @($entryNames | Where-Object { -not $entries.ContainsKey($_) })
         if ($missing) { throw "The zip is missing: $($missing -join ', ')." }
-        foreach ($name in @('vodka.exe', 'vodka-launcher.exe')) {
+        foreach ($name in @('pulse.exe', 'pulse-launcher.exe')) {
             $memory = New-Object IO.MemoryStream
             $stream = $entries[$name].Open()
             try { $stream.CopyTo($memory) } finally { $stream.Dispose() }
@@ -647,7 +647,7 @@ try {
 
     $setup = $null
     if ($makensis) {
-        $nsi = Join-Path $PSScriptRoot 'vodka-setup.nsi'
+        $nsi = Join-Path $PSScriptRoot 'pulse-setup.nsi'
         $icon = Join-Path $launcherDir 'src-tauri\icons\icon.ico'
         $setup = Join-Path $stage $setupName
         # Derive the uninstaller from the ZIP allowlist. User scripts and
@@ -720,4 +720,9 @@ try {
 
 $installerNote = if ($makensis) { ", $(Join-Path $dist $setupName)" } else { '' }
 $linuxNote = if ($WithLinux) { ", $(Join-Path $dist $linuxName)" } else { '' }
+if ($LASTEXITCODE -ne 0) {
+    throw "Release packaging completed but a checked native command left exit code $LASTEXITCODE. Fix the leaking command instead of ignoring this."
+}
 Write-Host "Wrote $(Join-Path $dist $zipName)$installerNote$linuxNote and SHA256SUMS.txt: v$version, build $buildId ($($shaderFiles.Count) shader files)."
+$global:LASTEXITCODE = 0
+exit 0

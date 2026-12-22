@@ -198,7 +198,7 @@ pub(crate) fn wanted_mib(ram_mib: u64) -> u64 {
     (36 * 1024u64).saturating_sub(ram_mib).max(16 * 1024)
 }
 
-/// Free space a drive needs before VODKA proposes a new pagefile on it.
+/// Free space a drive needs before PULSE proposes a new pagefile on it.
 pub(crate) fn target_need(ram_mib: u64) -> u64 {
     HEALTHY_FREE.max(wanted_mib(ram_mib).saturating_mul(MIB)).saturating_add(RESERVE)
 }
@@ -390,7 +390,7 @@ fn hash_raw(digest: &mut Sha256, raw: &RawValue) {
 /// elevated helper refuses anything that changed after the user's review.
 pub(crate) fn fingerprint(plan: &Plan) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"vodka-pagefile-apply-v1\0");
+    digest.update(b"pulse-pagefile-apply-v1\0");
     hash_raw(&mut digest, &plan.before);
     hash_raw(&mut digest, &RawValue::multi_sz(plan.after.clone()));
     digest.update([plan.target.letter as u8]);
@@ -430,7 +430,7 @@ pub(crate) struct Backup {
 pub(crate) const BACKUP_VERSION: u32 = 1;
 
 impl Backup {
-    /// Restore is offered while the value is still exactly what VODKA wrote.
+    /// Restore is offered while the value is still exactly what PULSE wrote.
     pub(crate) fn restorable(&self, current: &Result<RawValue, u32>) -> bool {
         !matches!(self.state, BackupState::Restored)
             && matches!(current, Ok(RawValue::Present { kind: REG_MULTI_SZ, bytes }) if *bytes == self.after)
@@ -439,7 +439,7 @@ impl Backup {
 
 pub(crate) fn restore_fingerprint(backup: &Backup) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"vodka-pagefile-restore-v1\0");
+    digest.update(b"pulse-pagefile-restore-v1\0");
     digest.update(backup.operation.as_bytes());
     digest.update([0]);
     hash_raw(&mut digest, &RawValue::multi_sz(backup.after.clone()));
@@ -571,7 +571,7 @@ pub(crate) fn apply_transaction(
 }
 
 /// Puts back the saved bytes, or removes a value that did not exist, only
-/// while the value is still exactly what VODKA wrote.
+/// while the value is still exactly what PULSE wrote.
 pub(crate) fn restore_transaction(store: &mut impl Store, expected: &str, boot: u64) -> HelperCode {
     let mut backup = match store.load_backup() {
         Err(_) => return HelperCode::ReadFailed,
@@ -595,7 +595,7 @@ pub(crate) fn restore_transaction(store: &mut impl Store, expected: &str, boot: 
         RawValue::Absent => store.delete(),
     };
     // As in apply: "nothing changed" only when a readback still shows
-    // VODKA's value; a failed flush goes on to the readback below.
+    // PULSE's value; a failed flush goes on to the readback below.
     if let Err(WriteError::Rejected(code)) = written {
         return if backup.restorable(&store.read()) { write_error(code) } else { HelperCode::VerifyFailed };
     }
@@ -753,7 +753,7 @@ fn problem_check(problem: &Problem, ram_mib: u64) -> Check {
 
 /// The System row for the pagefile. Changes are offered as a reviewable
 /// preview (`review`), never as a bulk fix, and Restore stays visible while
-/// VODKA's change is in place, even when the row is OK.
+/// PULSE's change is in place, even when the row is OK.
 pub(crate) fn pagefile_check(snapshot: &Snapshot) -> Check {
     let restorable = snapshot.backup.as_ref().filter(|b| b.restorable(&snapshot.raw));
     if let Some(backup) = restorable
@@ -821,7 +821,7 @@ pub(crate) fn pagefile_check(snapshot: &Snapshot) -> Check {
             "pagefile",
             TITLE,
             Status::Info,
-            "Set up in a way VODKA does not change automatically. Check it in the Windows Virtual memory settings.",
+            "Set up in a way PULSE does not change automatically. Check it in the Windows Virtual memory settings.",
         )
         .guide("pagefile-manual"),
     };
@@ -1263,7 +1263,7 @@ mod tests {
             (store.fail_flush, store.drop_write, store.reject_after_write) = (flush, drop, reject);
             assert_eq!(restore_transaction(&mut store, &restore_fingerprint(&backup), 1), code, "{flush:?} {drop} {reject}");
         }
-        // A refused restore that left VODKA's value in place changed nothing.
+        // A refused restore that left PULSE's value in place changed nothing.
         let (mut store, facts, expected) = example();
         assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Done);
         let backup = store.backup.clone().unwrap();
@@ -1421,7 +1421,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_refuses_values_changed_outside_vodka() {
+    fn restore_refuses_values_changed_outside_pulse() {
         let (mut store, facts, expected) = example();
         assert_eq!(apply_transaction(&mut store, &facts, &expected, "op", 1, 1), HelperCode::Done);
         let backup = store.backup.clone().unwrap();

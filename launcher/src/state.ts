@@ -1,6 +1,6 @@
 import type { DiagnosticStatus } from './api/diagnostics'
 import type { CurrentSaves, SaveBackup } from './api/saves'
-import { type ModList } from './mods'
+import { type ModDetail, type ModImageState, type ModList, type OnlineMod } from './mods'
 import { ShaderStats } from './shaderStats'
 import {
   type Bindings,
@@ -54,6 +54,8 @@ class LauncherState {
   updateInfo: UpdateInfo | undefined
   updateChecking = false
   updateInstalling = false
+  /** A VIrage benchmark owns the game until it finishes. */
+  benchmarkActive = false
   updateRevision = 0
   updateProgress: UpdateProgress | undefined
   dismissedVersion = ''
@@ -74,7 +76,7 @@ class LauncherState {
   saveFlashTimer: number | undefined
   ready = false
   firstRunPending = false
-  pathStates: Record<keyof Paths, PathCheckState> = {
+  pathStates: Record<Exclude<keyof Paths, 'larpExeUserSelected'>, PathCheckState> = {
     gameDir: { state: 'missing', detail: 'Checking…' },
     larpExe: { state: 'missing', detail: 'Checking…' },
     dataDir: { state: 'missing', detail: 'Checking…' },
@@ -104,12 +106,28 @@ class LauncherState {
   capturedButton: number | null = null
   capturingBind: { action: string; index: number | null } | null = null
   lookKeysOpen = false
-  telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null }
+  telemetry: LiveTelemetry = { startedAt: null, fps: null, frameMs: null, lastFrameAt: null }
   shaderStats = new ShaderStats()
   shaderResult: { interrupted: boolean; notice?: LauncherState['notice'] } | undefined
   mods: ModList | undefined
+  onlineMods: OnlineMod[] | undefined
+  onlineModsBusy = false
+  onlineModsError: string | undefined
+  modSearch = ''
+  modCategory = 'all'
+  cacheCheck: { ok: boolean; issues: string[] } | undefined
   modsBusy = false
   modsRequest = 0
+  modDetailPage: string | null = null
+  modDetails = new Map<string, ModDetail>()
+  modDetailLoading = false
+  modDetailError: string | undefined
+  modDetailRequest = 0
+  modGalleryIndex = 0
+  modImages = new Map<string, ModImageState>()
+  modInstallError: string | undefined
+  modInstalling = false
+  modDropActive = false
   setupChecks: SetupCheck[] = []
   recheckCore = false
   setupLoading = false

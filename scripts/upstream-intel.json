@@ -1,0 +1,15 @@
+{
+  "upstreamRemote": "origin",
+  "targetBranch": "pulse/launcher-v1",
+  "upstreamBranch": "main",
+  "componentRules": [
+    { "match": "^launcher/", "component": "launcher", "default": "REVIEW", "impact": "Launcher UX/release/update flow may be affected; adapt carefully to preserve PULSE branding and release contract." },
+    { "match": "^scripts/build-release|^scripts/pulse-setup|^scripts/release-check", "component": "release", "default": "REVIEW", "impact": "Release packaging/install contract may change; verify PULSE artifact names and compatibility." },
+    { "match": "^crates/larp-gpu/|^shaders/|^apps/larp/", "component": "runtime-graphics", "default": "REVIEW", "impact": "Runtime/rendering behavior may change; needs PULSE validation before acceptance." },
+    { "match": "^docs/|^README|^CHANGELOG|^NOTICE|^LICENSE", "component": "docs-legal", "default": "REVIEW", "impact": "Documentation/legal text may need PULSE-specific adaptation and attribution review." },
+    { "match": "^\\.github/", "component": "ci", "default": "ADAPT", "impact": "Upstream CI may not match PULSE release workflow; adapt selectively." }
+  ],
+  "rejectPatterns": [
+    { "match": "rebrand|rename project to pulse", "reason": "Conflicts with PULSE product identity." }
+  ]
+}

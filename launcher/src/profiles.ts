@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
 import { confirmAction } from './confirm'
 import { icons } from './controls'
+import { dropdownTarget, syncDropdowns } from './dropdown'
 import { setNotice } from './feedback'
 import { t } from './i18n'
 import { flushPendingWrites } from './flush'
@@ -43,15 +44,34 @@ export function renderPlayProfiles(): string {
   </div>`}`
 }
 
+// Place the profile popover under its button instead of the default center.
+export function positionProfileBar(): void {
+  const bar = el('settings-profile-bar')
+  const trigger = document.querySelector<HTMLElement>('.pf')
+  if (!bar || !trigger) return
+  const rect = trigger.getBoundingClientRect()
+  const width = bar.offsetWidth
+  const gap = 8
+  const left = Math.max(gap, Math.min(rect.right - width, window.innerWidth - width - gap))
+  const top = rect.bottom + gap
+  bar.style.left = left + 'px'
+  bar.style.top = Math.max(gap, Math.min(top, window.innerHeight - bar.offsetHeight - gap)) + 'px'
+}
+
 // Preserve the focused slider or text field on the first automatic save.
 function refreshProfileControls(): void {
   const play = el('play-profiles')
-  if (play) play.innerHTML = renderPlayProfiles()
+  if (play) {
+    play.innerHTML = renderPlayProfiles()
+    syncDropdowns(play)
+  }
   const bar = el('settings-profile-bar')
   if (bar) {
     bar.innerHTML = renderProfileControls()
+    syncDropdowns(bar)
     const caption = el('profile-caption')
     if (caption) caption.textContent = profileLabel(state.config.activeProfile)
+    if (bar.matches(':popover-open')) positionProfileBar()
   }
   views.updateChrome()
 }
@@ -110,6 +130,7 @@ async function editProfile(action: ProfileOperation): Promise<void> {
   if (profileEditBlocked()) {
     for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
       select.value = state.config.activeProfile
+      syncDropdowns(select)
     }
     return
   }
@@ -159,15 +180,16 @@ async function editProfile(action: ProfileOperation): Promise<void> {
     setNotice(action.kind === 'export' ? t('Could not export the profile.') : profileError(error), true)
     el('notice')?.scrollIntoView({ block: 'nearest' })
   } finally {
-    for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
-      select.value = state.config.activeProfile
-    }
     state.editingProfile = false
     state.runtimeAuto?.settled()
     views.updateChrome()
+    for (const select of document.querySelectorAll<HTMLSelectElement>('[data-profile-select]')) {
+      select.value = state.config.activeProfile
+      syncDropdowns(select)
+    }
     const form = el('new-profile')
     if (form && !form.hidden) el('profile-name')?.focus({ preventScroll: true })
-    else el(state.tab === 'Play' ? 'play-profile' : 'settings-profile')?.focus({ preventScroll: true })
+    else dropdownTarget(el(state.tab === 'Play' ? 'play-profile' : 'settings-profile'))?.focus({ preventScroll: true })
   }
 }
 
@@ -207,11 +229,11 @@ async function runProfileAction(name: string): Promise<void> {
         break
       }
       case 'profile-export': {
-        const filename = profileLabel(selected).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/, '') || 'vodka'
+        const filename = profileLabel(selected).replace(/[<>:"/\\|?*\x00-\x1f]/g, '-').replace(/[. ]+$/, '') || 'pulse'
         const reserved = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)|^launcher-config$/i.test(filename)
         const path = await save({
           title: t('Export profile'),
-          defaultPath: `${reserved ? 'vodka-' : ''}${filename}.json`,
+          defaultPath: `${reserved ? 'pulse-' : ''}${filename}.json`,
           filters,
         })
         if (path && selected === state.config.activeProfile) await editProfile({ kind: 'export', path })

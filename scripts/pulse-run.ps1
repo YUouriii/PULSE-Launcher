@@ -9,15 +9,15 @@
 #
 # Nothing in the install, config or saves is modified. The two LARP_* variables
 # are set only in this process, inherited by the launcher it starts and passed
-# through to vodka.exe (neither is a launcher-managed key).
+# through to pulse.exe (neither is a launcher-managed key).
 param(
     [Parameter(Mandatory = $true)][string]$Tag,
     [switch]$Baseline,
     [ValidateSet(6, 8, 10, 12)][int]$Threads = 8,
     [ValidateSet('auto', '1')][string]$DeferLists = 'auto',
     [string]$OutRoot = "$env:USERPROFILE\pulse-perf",
-    [string]$Launcher = "$env:LOCALAPPDATA\VODKA\vodka-launcher.exe",
-    [string]$LogPath = "$env:APPDATA\app.skuza.vodka\logs\launcher.log",
+    [string]$Launcher = "$env:LOCALAPPDATA\PULSE\pulse-launcher.exe",
+    [string]$LogPath = "$env:APPDATA\app.skuza.pulse\logs\launcher.log",
     [string]$NvidiaSmi = "$env:WINDIR\System32\nvidia-smi.exe",
     [int]$IntervalSeconds = 1,
     [int]$MaxMinutes = 25,
@@ -26,6 +26,15 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if (-not (Test-Path $LogPath)) {
+    foreach ($candidate in @(
+        "$env:APPDATA\app.yuouriii.pulse\logs\launcher.log",
+        "$env:APPDATA\app.skuza.pulse\logs\launcher.log",
+        "$env:APPDATA\app.skuza.vodka\logs\launcher.log"
+    )) {
+        if (Test-Path $candidate) { $LogPath = $candidate; break }
+    }
+}
 $outDir = Join-Path $OutRoot $Tag
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 $sysCsv = Join-Path $outDir "$Tag-system.csv"
@@ -43,7 +52,7 @@ if (-not (Test-Path $NvidiaSmi)) { throw "nvidia-smi not found at $NvidiaSmi" }
 if ($SelfTestSeconds -eq 0 -and -not (Test-Path $Launcher)) { throw "Launcher not found at $Launcher" }
 
 if ($SelfTestSeconds -eq 0) {
-    $busy = Get-Process -Name 'vodka', 'vodka-launcher', 'larp-launcher', 'PULSE Launcher' -ErrorAction SilentlyContinue
+    $busy = Get-Process -Name 'pulse', 'pulse-launcher', 'larp-launcher', 'PULSE Launcher' -ErrorAction SilentlyContinue
     if ($busy) {
         $names = ($busy | ForEach-Object { "$($_.ProcessName)($($_.Id))" }) -join ', '
         throw "Close PULSE and the game before a run (found: $names). Environment overrides are per process."
@@ -91,7 +100,7 @@ function Sample-GpuCsv {
         $util = "$($parts[0].Trim())"
         $vram = "$($parts[1].Trim())"
     } catch { $util = ''; $vram = '' }
-    $proc = Get-Process -Name 'vodka' -ErrorAction SilentlyContinue | Select-Object -First 1
+    $proc = Get-Process -Name 'pulse' -ErrorAction SilentlyContinue | Select-Object -First 1
     $ws = ''; $priv = ''
     if ($proc) {
         $ws = [math]::Round($proc.WorkingSet64 / 1MB)
@@ -102,7 +111,7 @@ function Sample-GpuCsv {
 }
 
 try {
-    Add-Content -Path $gpuCsv -Value 'timestamp,gpu_util_pct,vram_used_mb,vodka_ws_mb,vodka_private_mb' -Encoding ASCII
+    Add-Content -Path $gpuCsv -Value 'timestamp,gpu_util_pct,vram_used_mb,pulse_ws_mb,pulse_private_mb' -Encoding ASCII
     $typeperf = Start-Process -FilePath 'typeperf.exe' -ArgumentList $tpArgs -WindowStyle Hidden -PassThru `
         -RedirectStandardOutput $tpOut -RedirectStandardError $tpErr
     Start-Sleep -Milliseconds 700
@@ -132,16 +141,16 @@ try {
     Start-Process -FilePath $Launcher -WorkingDirectory (Split-Path $Launcher -Parent) | Out-Null
     Write-Host ''
     Write-Host 'PULSE is starting. Load your save, then drive the fixed test route when ready.'
-    Write-Host "Waiting up to $LaunchWaitSeconds s for vodka.exe to appear..."
+    Write-Host "Waiting up to $LaunchWaitSeconds s for pulse.exe to appear..."
 
     $waitDeadline = (Get-Date).AddSeconds($LaunchWaitSeconds)
     $proc = $null
     while ((Get-Date) -lt $waitDeadline) {
-        $proc = Get-Process -Name 'vodka' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $proc = Get-Process -Name 'pulse' -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($proc) { break }
         Start-Sleep -Milliseconds 500
     }
-    if (-not $proc) { throw 'vodka.exe did not start; nothing was scored. Was Play clicked in PULSE?' }
+    if (-not $proc) { throw 'pulse.exe did not start; nothing was scored. Was Play clicked in PULSE?' }
 
     $gameStart = Get-Date
     $maxEnd = $gameStart.AddMinutes($MaxMinutes)
@@ -149,14 +158,14 @@ try {
 
     while ($true) {
         Sample-GpuCsv -Path $gpuCsv
-        $alive = Get-Process -Name 'vodka' -ErrorAction SilentlyContinue
+        $alive = Get-Process -Name 'pulse' -ErrorAction SilentlyContinue
         if (-not $alive) { break }
         if ((Get-Date) -ge $maxEnd) { Write-Host 'MaxMinutes reached; stopping the run.'; break }
         Start-Sleep -Seconds $IntervalSeconds
     }
     $gameEnd = Get-Date
     $minutes = [math]::Round(($gameEnd - $gameStart).TotalMinutes, 2)
-    Write-Host "vodka.exe exited at $($gameEnd.ToString('HH:mm:ss')) after $minutes min."
+    Write-Host "pulse.exe exited at $($gameEnd.ToString('HH:mm:ss')) after $minutes min."
     Start-Sleep -Seconds 3
 }
 finally {
@@ -184,7 +193,7 @@ if (Test-Path $LogPath) {
     } finally { $in.Dispose() }
 }
 
-# Verify the overrides actually reached vodka.exe.
+# Verify the overrides actually reached pulse.exe.
 $logText = ''
 if (Test-Path $slicePath) { $logText = [System.IO.File]::ReadAllText($slicePath) }
 $listLines = [regex]::Matches($logText, 'deferred lists: list calls are written down[^\r\n]*') | ForEach-Object { $_.Value }

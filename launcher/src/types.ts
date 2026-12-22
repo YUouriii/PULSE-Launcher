@@ -15,7 +15,7 @@ export type Language =
   | 'tr'
   | 'ja'
   | 'ko'
-export type Tab = 'Play' | 'Settings' | 'Saves' | 'Mods' | 'System' | 'Logs'
+export type Tab = 'Play' | 'Settings' | 'Benchmark' | 'Saves' | 'Mods' | 'System' | 'Logs'
 export type ProcessKind = 'play' | 'shaders' | 'profile'
 export type SettingsTab = 'graphics' | 'display' | 'controls' | 'game' | 'launcher' | 'advanced' | 'experimental' | 'keybinds' | 'version'
 export type SprintMode = 'click' | 'hold' | 'tap' | 'holda'
@@ -28,12 +28,15 @@ export type PresetId = BackendPresetId | 'ink'
 export interface Paths {
   gameDir: string
   larpExe: string
+  larpExeUserSelected?: boolean
   dataDir: string
   cacheDir: string
   bindings: string
   shaderReplace: string
   modsDir: string
 }
+
+export type PathKey = Exclude<keyof Paths, 'larpExeUserSelected'>
 
 export interface LaunchOptions {
   console: string
@@ -54,10 +57,12 @@ export interface LaunchOptions {
   perfOverlay: boolean
   hidePipelineBanner: boolean
   autoMinimize: boolean
+  boostMode: boolean
   autoRuntimes: boolean
   gameLanguage: string
   ultrawide: boolean
   disableNativeMods: boolean
+  noLetterbox: boolean
   allowTearing: boolean
   vsync: boolean
   asyncCompute: boolean
@@ -116,6 +121,7 @@ export interface PlatformFacts {
 
 export interface Config {
   linux?: LinuxOptions
+  rainFixDefaultV090: boolean
   rememberWindowState: boolean
   paths: Paths
   launch: LaunchOptions
@@ -189,6 +195,7 @@ export interface Hardware {
   vendorId: number | null
   deviceId?: number
   vramBytes: number | null
+  ramBytes?: number
   driverVersion?: string
   additionalAdapters?: { gpu: string, vendorId?: number, deviceId?: number, vramBytes: number, driverVersion?: string }[]
   logicalCores: number
@@ -238,6 +245,7 @@ export interface LiveTelemetry {
   startedAt: number | null
   fps: number | null
   frameMs: number | null
+  lastFrameAt: number | null
   hasIntervalTotal?: boolean
 }
 
@@ -253,6 +261,8 @@ export interface Bindings {
   keyboardDriving: boolean
   vehicleAutoCenter: AutoCenterMode
   nativeActions: boolean
+  aircraftBumperYaw: boolean
+  aircraftTenkeyless: boolean
   autoPadLayout: boolean
   wheelWeaponSwitch: boolean
   sprintMode: SprintMode

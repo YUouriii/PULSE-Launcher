@@ -317,7 +317,7 @@ mod tests {
     fn live_callbacks() {
         use crate::{dlss::nr::clean_exit, hostmem};
         // Isolate the process-wide session, memory accounting and NR shutdown.
-        const CHILD: &str = "VODKA_TEST_GPU_EVIDENCE_CHILD";
+        const CHILD: &str = "PULSE_TEST_GPU_EVIDENCE_CHILD";
         if env::var_os(CHILD).is_some() {
             assert!(session().is_none());
             assert!(evidence_device(None).is_none());

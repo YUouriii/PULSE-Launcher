@@ -57,7 +57,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 45
     env:
-      VODKA_EVIDENCE_FIXTURE: '1'
+      PULSE_EVIDENCE_FIXTURE: '1'
     defaults:
       run:
         shell: powershell

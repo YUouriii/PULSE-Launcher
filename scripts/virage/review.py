@@ -139,7 +139,7 @@ def prepare_diff(out, runs, assets):
             counts = " ".join(f"{k}={row[k]}" for k in ("frames", "pending", "dropped_count", "indirect_count"))
             lines.append(f"{stamp.isoformat()} render interval totals {counts}\n")
         (folder / "intervals.log").write_text("".join(lines), encoding="utf-8")
-        exe = next(x for x in p["package"]["files"] if x["path"] == "vodka.exe")
+        exe = next(x for x in p["package"]["files"] if x["path"] == "pulse.exe")
         proof.atomic(folder / "run.json", dict(run_id=p["runId"], build_sha256=exe["sha256"],
                      replacements_sha256=p["package"]["sidecarsSha256"], frames=frames, ready=True,
                      draw_samples=draws, settings=p["settings"], require_interval_totals=True,
@@ -155,7 +155,7 @@ def inspect(runs, cmp):
     require(not any(x.errors for x in runs) and tuple(x.p["role"] for x in runs) == ("A", "B", "A", "A2", "B"),
             "invalid visual trio")
     cmp.match(a, b)
-    target = "vodka-rain-gate" if a.track == "vodka-rain-gate" else "vodka-visual-all-zones"
+    target = "pulse-rain-gate" if a.track == "pulse-rain-gate" else "pulse-visual-all-zones"
     for x, scored in ((va, a), (control, a), (vb, b)):
         cmp.match(scored, x, False)
         require(x.track == target and scored.p["package"] == x.p["package"]

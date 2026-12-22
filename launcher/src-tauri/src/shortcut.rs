@@ -139,8 +139,8 @@ mod tests {
         let desktop = tempfile::tempdir_in(binary.parent().unwrap()).unwrap();
         let exe = desktop
             .path()
-            .join("Portable VODKA 日本語")
-            .join("vodka-launcher.exe");
+            .join("Portable PULSE 日本語")
+            .join("pulse-launcher.exe");
         fs::create_dir(exe.parent().unwrap()).unwrap();
         fs::write(&exe, b"fixture").unwrap();
         (desktop, exe)

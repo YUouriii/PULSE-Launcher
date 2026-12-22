@@ -1,3 +1,4 @@
+import { confirmAction } from '../confirm'
 import { renderRunnerSetup, setupReport } from '../runner-settings'
 import { backendText } from '../backend-text'
 import { icons } from '../controls'
@@ -65,6 +66,7 @@ function renderRuntimeRow(pkg: Package): string {
         <div popover="auto" id="actions-${id}" class="component-menu" role="group" aria-labelledby="package-${id}">
           <button type="button" class="btn sm ghost" data-runtime="import" data-package="${id}" data-unavailable="${unavailable}">${icons.upload}${tx('Import file…')}</button>
           <button type="button" class="btn sm ghost" data-open-runtime-folder="${id}"${!larpRootDir() ? ' disabled' : ''}>${icons.folder}${tx('Open folder')}</button>
+          ${pkg.status !== 'Missing' ? `<button type="button" class="btn sm ghost" data-runtime="remove" data-package="${id}" data-unavailable="${unavailable}">${icons.trash}${tx('Delete runtime files')}</button>` : ''}
         </div>
       </div>
       <div class="runtime-progress-slot" id="progress-${id}" hidden role="status">
@@ -101,7 +103,7 @@ function renderRuntimes(): string {
       ${optional.map(renderRuntimeRow).join('')}
     </section>` : ''}
     ${!state.packages.length ? `<div class="empty-state">${state.runtimeLoading ? tx('Verifying local runtime SHA-256 digests…')
-      : root ? tx('No components found. Recheck all to try again.') : tx('Check the VODKA core in Settings → Launcher → Folders first.')}</div>` : ''}
+      : root ? tx('No components found. Recheck all to try again.') : tx('Check the PULSE core in Settings → Launcher → Folders first.')}</div>` : ''}
     ${root ? `<div class="runtimes-dir">
       <bdi dir="ltr" class="runtimes-dir-text" title="${esc(root)}">${esc(root)}</bdi>
       <button type="button" class="btn sm icon-only ghost" data-action="copy-runtime-dir" title="${tx('Copy runtime folder path')}" aria-label="${tx('Copy runtime folder path')}">${icons.copy}</button>
@@ -284,6 +286,16 @@ async function installRuntimeIds(ids: string[], trigger?: import('../runtime-aut
 
 async function runRuntimeAction(act: string, id?: string): Promise<void> {
   if (state.runtimeBusy || state.runtimeAuto?.active || state.setupBusy || state.updateInstalling || isBusyProcess() || !state.config.paths.larpExe) return
+  if (act === 'remove') {
+    const idToRemove = id
+    const pkg = state.packages.find(item => item.id === idToRemove)
+    if (!idToRemove || !pkg || pkg.status === 'Missing') return
+    if (!await confirmAction(t('Delete runtime files'),
+      `<p>${tx('Delete the files for “{0}”? You can install them again later.', t(pkg.title))}</p>`,
+      t('Delete'))) return
+    await removeRuntimeFiles(idToRemove)
+    return
+  }
   if (act !== 'import') {
     await installRuntimeIds(act === 'all' ? selectedRuntimes().pending.map(pkg => pkg.id) : [act])
     return
@@ -312,6 +324,28 @@ async function runRuntimeAction(act: string, id?: string): Promise<void> {
     state.packages = packages
     state.runtimesChecked = true
     setNotice(t('Verified and imported runtime files.'))
+  } catch (error) {
+    setNotice(error, true)
+    if (request === state.runtimeRequest) await refreshRuntimes(false)
+  } finally {
+    finishRuntimeInstall()
+  }
+}
+
+async function removeRuntimeFiles(id: string): Promise<void> {
+  const larpExe = state.config.paths.larpExe
+  if (!larpExe || state.runtimeBusy || state.runtimeAuto?.active || state.setupBusy || state.updateInstalling || isBusyProcess()) return
+  state.runtimeBusy = true
+  const request = ++state.runtimeRequest
+  state.runtimeLoading = false
+  views.updateChrome()
+  setNotice()
+  try {
+    const packages = await invoke<Package[]>('remove_runtime', { larpExe, id })
+    if (request !== state.runtimeRequest || larpExe !== state.config.paths.larpExe) return
+    state.packages = packages
+    state.runtimesChecked = true
+    setNotice(t('Runtime files deleted.'))
   } catch (error) {
     setNotice(error, true)
     if (request === state.runtimeRequest) await refreshRuntimes(false)
@@ -367,7 +401,7 @@ async function refreshPcChecks(coreChanged = false): Promise<void> {
       await refreshPcChecks()
     }
     if (state.tab === 'System') views.renderPane()
-    else if (state.boot?.platform?.runnerChoices.length) views.updateChrome()
+    else views.updateChrome()
     updateSetupBadge()
   }
 }
@@ -601,7 +635,7 @@ function renderSetup(): string {
       </div>
       <aside class="side-card">
         <h2>${tx('Need help?')}</h2>
-        <p>${tx('Copy diagnostics and paste them in the VODKA community. Personal paths are removed.')}</p>
+        <p>${tx('Copy diagnostics and paste them in the PULSE community. Personal paths are removed.')}</p>
         <button type="button" class="btn" data-action="copy-diagnostics">${icons.copy}<span>${tx('Copy diagnostics')}</span></button>
         <button type="button" class="btn ghost" data-action="open-logs">${icons.folder}<span>${tx('Open Logs Folder')}</span></button>
       </aside></div>

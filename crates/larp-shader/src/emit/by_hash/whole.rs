@@ -253,7 +253,7 @@
     // frame. Under vkd3d-proton the same form lost none.
     (0x1aa2_47ed_3653_b616, Rule::LocalWaves),
 
-    // megafist-dragon, VODKA #468, via recompdev/tequila 94e3ef88; paired-lane route
+    // megafist-dragon, PULSE #468, via recompdev/tequila 94e3ef88; paired-lane route
     // adapted from @frizzynero (nerofrizzy/Whiskey v0.1.1), reversible via LARP_PAIRED_SHADOWS=0.
     // CS_RTConstantCostShadowsTileClassificationNormalCones (8 x 8 threads, one console wave): the
     // classifier of the constant-cost RT local shadows (`rt_local_shadows` medium and above), one
@@ -266,7 +266,7 @@
     // rows alone.
     (0xeb9a_057a_81d1_8c42, Rule::WaveWide),
 
-    // VGLALALA/vodka-rdna #39 (c72843e4).
+    // upstream #39 (c72843e4).
     // CS_RayPrePass_Opaque_SSR and CS_RayPrePass_Alpha, the screen-space reflections' ray
     // pre-passes (car paint, glass). Run stripped on a host of 32-lane waves, their masks came
     // out in 4x4 stair-steps: small square blocks in reflections. Run as the console runs them,

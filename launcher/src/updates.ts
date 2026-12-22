@@ -1,5 +1,6 @@
 import { backendText } from './backend-text'
 import { icons } from './controls'
+import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { setNotice } from './feedback'
 import { t } from './i18n'
 import { flushPendingWrites } from './pages/settings'
@@ -32,18 +33,27 @@ function releaseSummary(info: UpdateInfo): string {
 }
 
 function updateMenu(): string {
-  return `<button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
-      aria-label="${tx('PULSE version')}"></button>
+  const version = state.boot?.appVersion ?? ''
+  return `<div class="update-menu-wrap">
+    <button type="button" class="rail-update-btn" id="rail-update-btn" popovertarget="update-menu"
+      aria-label="${tx('PULSE version')}" title="${tx('PULSE version')}">
+      <span class="rail-update-icon">${icons.refresh}</span>
+      <span class="rail-update-copy">
+        <bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi>
+        <span class="rail-update-label">${tx('Check for updates')}</span>
+      </span>
+    </button>
     <div class="action-menu" popover id="update-menu" role="group" aria-label="${tx('PULSE update')}">
-      <p>${tx('Installed v{0}', state.boot.appVersion)}</p>
-      ${state.boot.platform?.updateMode === 'manual' ? `
-      <p>${tx('Download {0} and extract it into a new folder.', state.boot.platform.archive)}</p>
+      <p class="menu-version">${tx('Installed v{0}', version)}</p>
+      ${state.boot?.platform?.updateMode === 'manual' ? `
+      <p>${tx('Download {0} and extract it into a new folder.', state.boot?.platform?.archive ?? 'pulse-win64.zip')}</p>
       <button type="button" data-action="open-link" data-link="releases">${icons.download}${tx('Open releases')}</button>` : `
       <button type="button" data-action="review-update" id="menu-update" hidden></button>
       <button type="button" data-action="check-update" id="menu-check">${icons.refresh}${tx('Check for updates')}</button>
       <button type="button" data-action="previous-versions" id="menu-versions">${icons.revert}${tx('Other versions')}</button>
       <p role="status" id="update-result" hidden></p>`}
-    </div>`
+    </div>
+  </div>`
 }
 
 export function positionUpdateMenu(): void {
@@ -73,8 +83,8 @@ function drawUpdateUi(): void {
     rail.disabled = state.updateInstalling
     rail.classList.toggle('has-update', !!available && !state.updateInstalling)
     const label = state.updateInstalling ? t('Updating…') : state.updateChecking ? t('Checking…')
-      : available ? t('Update v{0}', available.latestVersion) : state.boot.platform?.updateMode === 'manual' ? t('Updates') : t('Check for updates')
-    rail.innerHTML = `<bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi><span class="rail-update-label">${esc(label)}</span>`
+      : available ? t('Update v{0}', available.latestVersion) : state.boot?.platform?.updateMode === 'manual' ? t('Updates') : t('Check for updates')
+    rail.innerHTML = `<span class="rail-update-icon">${icons.refresh}</span><span class="rail-update-copy"><bdi dir="ltr" class="rail-update-ver">v${esc(version)}</bdi><span class="rail-update-label">${esc(label)}</span></span>`
     rail.title = `PULSE v${version} · ${label}`
     rail.setAttribute('aria-label', rail.title)
   }
@@ -104,7 +114,7 @@ function drawUpdateUi(): void {
       <div class="update-banner-head">
         ${icons.download}
         <div class="update-banner-copy">
-          <strong>${tx('PULSE {0} is available', available.latestVersion)}</strong>
+          <strong>${tx('VODKA {0} is available', available.latestVersion)}</strong>
           <small>${esc(releaseSummary(available))}</small>
         </div>
         <div class="update-banner-actions">
@@ -161,7 +171,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
       try { state.dismissedVersion = localStorage.getItem(laterKey) ?? '' } catch { /* session only */ }
     }
     if (manual) showCheckResult(info.updateAvailable
-      ? t('PULSE {0} is available', info.latestVersion)
+      ? t('VODKA {0} is available', info.latestVersion)
       : t("You're up to date"))
   } catch (error) {
     if (manual) showCheckResult(backendText(String(error)), true)
@@ -184,9 +194,9 @@ function showUpdate(): void {
   dialog.setAttribute('aria-labelledby', 'version-title')
   const size = info.assetSize ? ` · ${formatBytes(info.assetSize)}` : ''
   dialog.innerHTML = `
-    <h2 id="version-title">${tx('PULSE {0} is available', info.latestVersion)}${esc(size)}</h2>
+    <h2 id="version-title">${tx('VODKA {0} is available', info.latestVersion)}${esc(size)}</h2>
     <p>${tx('Installed v{0}', info.currentVersion)}</p>
-    <p>${tx('PULSE will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'GitHub')}</p>
+    <p>${tx('VODKA will verify the download against the SHA-256 checksum from {0}.', info.source ?? 'GitHub')}</p>
     <div class="release-notes" tabindex="0" dir="auto">${esc(info.notes.trim() || info.releaseName)}</div>
     <p>${tx('Your settings, saves and shader cache are kept.')}</p>
     <div class="version-actions">
@@ -252,7 +262,10 @@ async function showPreviousVersions(): Promise<void> {
   const [cancel, next] = dialog.querySelectorAll('button')
   dialog.onkeydown = guardRepeat
   cancel.onclick = () => dialog.close()
-  dialog.onclose = () => dialog.remove()
+  dialog.onclose = () => {
+    closeDropdown(dialog)
+    dialog.remove()
+  }
   document.querySelector('#app')!.append(dialog)
   dialog.showModal()
   try {
@@ -272,12 +285,14 @@ async function showPreviousVersions(): Promise<void> {
     }
     picker.parentElement!.hidden = next.hidden = false
     picker.onchange = () => { next.disabled = !picker.value }
-    picker.focus()
+    syncDropdowns(picker)
+    dropdownTarget(picker)?.focus()
     next.onclick = () => {
       const version = picker.value
       if (!versions.some(v => v.latestVersion === version)) return
-      title.textContent = t('Install PULSE v{0}?', version)
-      status.textContent = t('This replaces PULSE and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
+      title.textContent = t('Install VODKA v{0}?', version)
+      status.textContent = t('This replaces VODKA and its launcher. Your game and saves stay in place. Older versions may ignore newer settings.')
+      closeDropdown(dialog)
       picker.parentElement!.hidden = true
       next.textContent = t('Install and restart')
       cancel.focus()
@@ -301,7 +316,7 @@ async function installUpdate(version?: string): Promise<void> {
     return
   }
   if (isBusyProcess()) {
-    setNotice(t('Stop PULSE before installing an update.'), true)
+    setNotice(t('Stop VODKA before installing an update.'), true)
     return
   }
   if (state.runtimeBusy) {

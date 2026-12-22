@@ -101,7 +101,7 @@ class Contract(unittest.TestCase):
         doc = dict(artifacts=[ref], payload=dict(bundleSha256="c" * 64, decision="defect"))
         path = self.root / "decision.json"
         proof.atomic(path, doc)
-        with patch.dict(os.environ, VODKA_EVIDENCE_FIXTURE="0"), patch("subprocess.run") as call:
+        with patch.dict(os.environ, PULSE_EVIDENCE_FIXTURE="0"), patch("subprocess.run") as call:
             proof.review_outcome(doc, path)
             event = proof.loads(call.call_args.kwargs["input"])
             self.assertEqual(call.call_args.args[0][-1], "--terminal")
@@ -133,7 +133,7 @@ class Contract(unittest.TestCase):
         archive = Path(shutil.make_archive(str(self.root / "build"), "zip", root))
         proof.verify_package(pkg, archive)
         zip_ref = proof.reference(self.root, archive.name, "zip")
-        for name in ("../file", "VODKA.EXE", "C:/x", "a\\b", "bad "):
+        for name in ("../file", "PULSE.EXE", "C:/x", "a\\b", "bad "):
             broken = self.root / "bad.zip"
             shutil.copyfile(archive, broken)
             with zipfile.ZipFile(broken, "a") as stream:
@@ -161,7 +161,7 @@ class Contract(unittest.TestCase):
             if change == "removed":
                 renamed.unlink()
             if change == "added":
-                path.write_bytes(b"inert VODKA-BUILD-ID: fixture ashader-replace/base.dxil")
+                path.write_bytes(b"inert PULSE-BUILD-ID: fixture ashader-replace/base.dxil")
                 renamed.write_bytes(b"extra")
             with self.subTest(change=change), self.assertRaises(ValueError):
                 proof.verify_package(pkg, root)

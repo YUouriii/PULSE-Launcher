@@ -1,5 +1,5 @@
 // AMD compiler guard adapted from iceboerg00/larp-amd fdfe2bd (GPL-3.0)
-// via VGLALALA/vodka-rdna bbd26617. Keep the complete SEH frame in C:
+// via upstream bbd26617. Keep the complete SEH frame in C:
 // an exception must never unwind through a Rust callback.
 #define COBJMACROS
 #include <windows.h>

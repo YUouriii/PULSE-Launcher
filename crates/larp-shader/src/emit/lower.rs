@@ -45,7 +45,7 @@ fn water_ray_accepted(s: &mut Shader, c: usize, id: V) -> V {
 }
 
 /// Raw-load predicate and scalar CBV discriminator for a masked t255 word.
-/// Adapted from lemonteaau's iceboerg00/larp-amd#209 via vodka-rdna 1d86ea3.
+/// Adapted from lemonteaau's iceboerg00/larp-amd#209 via upstream 1d86ea3.
 /// Reading an image descriptor as a buffer can fault on Radeon. Preserve
 /// the original zero-stride CBV fallback on other adapters.
 fn heap_load_kind(s: &mut Shader, c: usize, stride: V, amd: bool) -> (V, V) {
@@ -1297,7 +1297,7 @@ fn natural_loop_nodes(p: &Program, rpo: &[usize], header: usize) -> Option<HashS
     Some(nodes)
 }
 
-/// Aintor (vodka-rdna #159) and cool_fox. A limit exit through the
+/// Aintor (upstream #159) and cool_fox. A limit exit through the
 /// other arm continues with partial state, so this remains opt-in for
 /// every stage but mesh, where it always runs (see its call).
 fn plan_latches(
@@ -3266,7 +3266,7 @@ thread_local! {
 /// Whether a program of `stage` adds the host's zero to its user-data rows: on NVIDIA, in the
 /// stages of a graphics pipeline (`super::shader::USER_ZERO`, LarpCity #2811); compute programs
 /// and other GPUs read their rows as before.
-fn user_zero_wanted(stage: HwStage) -> bool {
+pub(super) fn user_zero_wanted(stage: HwStage) -> bool {
     #[cfg(test)]
     if let Some(wanted) = TEST_USER_ZERO.get() {
         return wanted;
@@ -4833,7 +4833,7 @@ impl<'a> Lower<'a> {
     /// lane whose number differs in one bit, step by step; two host waves of 32 then exchange
     /// their halves' sums for the last addition. The high half of the result is lane 0's,
     /// which no `v_add_f16` writes.
-    /// Masked wave64 port from LarpCity #5857 and #5459 via lucasreis1, vodka-rdna #51.
+    /// Masked wave64 port from LarpCity #5857 and #5459 via lucasreis1, upstream #51.
     /// On a host wave of 64 lanes where not every lane runs, the lanes that are elsewhere
     /// count as the console's do (it masks them to +0): a partner's partial sum is read from
     /// the first lane there is of the partner's run of lanes, and is +0 without one. Two host
@@ -20839,6 +20839,32 @@ mod s_buffer_load_tests {
             assert!(rows.iter().any(Option::is_none), "{rows:?}");
             // And its load is the only one more: a row's dwords still share one.
             assert_eq!(rows.len(), plain.len() + 1, "{plain:?} {rows:?}");
+        }
+    }
+
+    #[test]
+    fn the_quad_mask_row_is_unknown_to_the_driver_where_the_host_zero_is_wanted() {
+        // A container whose one part, `OSG1`, writes SV_Position (float4) at row 0.
+        let mut part: Vec<u8> = [1u32, 8, 0, 40, 0, 1, 3, 0, 0xf, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        part.extend(b"SV_Position\0");
+        let mut first = b"DXBC".to_vec();
+        first.extend([0; 16]);
+        for v in [1, 44 + part.len() as u32, 1, 36] {
+            first.extend(v.to_le_bytes());
+        }
+        first.extend(b"OSG1");
+        first.extend((part.len() as u32).to_le_bytes());
+        first.extend(part);
+        let emit = |zero| with_user_zero(zero, || crate::emit::quad_mask_ps(&first).unwrap());
+        let (plain, zeroed) = (emit(false), emit(true));
+        assert_eq!(inspect_loads(&plain.dxil).rows, [Some(0)]);
+        assert_eq!(inspect_loads(&zeroed.dxil).rows, [Some(0), None]);
+        let dwords = |h: &crate::emit::HostShader| h.user_data.iter().map(|u| (u.index, u.root)).collect::<Vec<_>>();
+        let (mask, zero) = (RootType::Other(super::super::shader::USER_QUAD_MASK), RootType::Other(super::super::shader::USER_ZERO));
+        assert_eq!(dwords(&plain), [(0, mask)]);
+        assert_eq!(dwords(&zeroed), [(0, mask), (1, zero)]);
+        if let Ok(mut v) = super::super::validator::Validator::load(super::super::validator::Validator::default_path().as_deref()) {
+            v.validate(&mut zeroed.dxil.clone()).expect("DXIL validation failed");
         }
     }
 

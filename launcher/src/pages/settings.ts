@@ -3,9 +3,9 @@ import { parents, settingsSections } from './settings/sections'
 import { profileLabel, renderProfileControls } from '../profiles'
 import { settingCopy } from './settings/copy'
 import { pinKeys } from '../runner-settings'
-import { presetAdvice } from '../budget'
-import { fitBadges, icons, launchFields, settingsTabs } from '../controls'
-import { currentFit, renderFitBar } from '../vram-fit'
+import { int8Advice, presetAdvice, suggestInt8 } from '../budget'
+import { fitBadges, icons, launchFields, resolutionChoices, resolutionForAspect, settingsTabs } from '../controls'
+import { currentFit, currentRam, renderFitBar, renderRamBar } from '../vram-fit'
 import { setNotice, updateSyncPill } from '../feedback'
 import { t } from '../i18n'
 import { saveConfig, saveTitleSetting } from '../persistence'
@@ -24,7 +24,7 @@ import { filterRow, highlighted, searchTerms } from './settings/search'
 import { changedSettings } from './settings/defaults'
 import './settings/settings.css'
 
-export { resetActiveSettingsTab, resetSetting } from './settings/defaults'
+export { resetActiveSettingsTab, resetSetting, resetSettingGroup } from './settings/defaults'
 
 export { flushPendingWrites } from '../flush'
 
@@ -91,8 +91,13 @@ function setLaunchOptionValue(key: keyof LaunchOptions, value: string | boolean 
   refreshSettingsViewPreservingFocus()
 }
 
-function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: keyof LaunchOptions): void {
+function handleLaunchInput(target: HTMLInputElement | HTMLSelectElement, key: keyof LaunchOptions | 'aspectRatio'): void {
   if (!target.reportValidity()) return
+  if (key === 'aspectRatio') {
+    const size = resolutionForAspect(target.value, state.config.launch, resolutionChoices(state.definitions), state.hardware)
+    setLaunchOptionValue('resolution', size)
+    return
+  }
   const field = launchFields.find(f => f.key === key)
   let value: string | boolean | number | null = target.value
   if (target instanceof HTMLInputElement) {
@@ -196,20 +201,28 @@ export function syncSettingsCounts(): void {
 }
 
 let vramOpen = false
+let ramOpen = false
 
 function drawVramCard(): void {
   const host = el('vram-card')
   if (!host) return
   const filtering = !!state.search.trim() || state.changedOnly
   const tab = parents[state.settingsTab] ?? state.settingsTab
-  const html = filtering || ['graphics', 'display', 'advanced'].includes(tab) ? renderFitBar(currentFit(), vramOpen) : ''
+  const html = filtering || ['graphics', 'display', 'advanced'].includes(tab)
+    ? renderFitBar(currentFit(), vramOpen) + renderRamBar(currentRam(), ramOpen) : ''
   host.hidden = !html
   replaceContent(host, html)
   host.closest('.inspector')?.classList.toggle('vram-open', !!html && vramOpen)
+  host.closest('.inspector')?.classList.toggle('ram-open', !!html && ramOpen)
 }
 
 export function toggleVramDetails(): void {
   vramOpen = !vramOpen
+  drawVramCard()
+}
+
+export function toggleRamDetails(): void {
+  ramOpen = !ramOpen
   drawVramCard()
 }
 
@@ -233,7 +246,7 @@ export function revealSetting(key: string): void {
 function decorateRow(row: HTMLElement, key: string): void {
   const label = row.querySelector<HTMLElement>('.setting-label')!
   const cell = row.querySelector<HTMLElement>('.setting-control-cell')
-  if (!cell || ['palette', 'version', 'desktopShortcut', 'keybinds', 'experimental', 'driverProfile', 'preset'].includes(key)) return
+  if (!cell || ['aspectRatio', 'palette', 'version', 'desktopShortcut', 'keybinds', 'experimental', 'driverProfile', 'preset'].includes(key)) return
   const existing = cell.querySelector<HTMLButtonElement>('.revert-btn')
   if (existing) {
     // A disabled dependency can still have an explicit preference to clear.
@@ -346,6 +359,11 @@ function drawSettingsTabContent(): void {
         const advice = fit.reasons.find(reason => reason.key === presetAdvice)
         if (advice) row.querySelector('.setting-info')?.insertAdjacentHTML('beforeend',
           `<p class="setting-desc">${tx(advice.key, ...advice.params)}</p>`)
+      }
+      if ((key === 'ray_reconstruction' || key === 'dlssInt8') && !row.classList.contains('is-dimmed')
+          && suggestInt8(state.config.launch, state.hardware, settingValue('ray_reconstruction'), !!state.config.linux)) {
+        row.querySelector('.setting-info')?.insertAdjacentHTML('beforeend',
+          `<p class="setting-desc">${tx(int8Advice, t('Auto · Precision (INT8)'))}</p>`)
       }
       decorateRow(row, key)
     }

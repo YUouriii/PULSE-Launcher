@@ -1,7 +1,8 @@
 import { icons } from '../../controls'
+import { optionAvailable, syncDropdowns } from '../../dropdown'
 import { getLanguage, t } from '../../i18n'
 import {
-  el, formatSliderReadout, getFieldDimState, isIntelGpu, isNvidiaGpu,
+  el, formatChoiceLabel, formatSliderReadout, getFieldDimState, isIntelGpu, isNvidiaGpu,
   selectedFrameGenProvider, settingValue, tx,
 } from '../../render'
 import { state } from '../../state'
@@ -56,36 +57,17 @@ export function prepareRow(row: HTMLElement, key: string): void {
     return
   }
   const wrap = row.querySelector<HTMLElement>('.select-wrap')
-  const control = group ?? wrap ?? toggle?.closest<HTMLElement>('.switch')
-  if (!control) return
+  if (!wrap) return
+  // Select rows become one stepper group: ‹ [value ▾] ›. The real select
+  // moves into the group so there is never a second, out-of-sync control.
   const picker = document.createElement('div')
   picker.className = 'picker'
   const button = (dir: number) => `<button type="button" class="step" tabindex="-1" data-step="${dir}"
       aria-label="${tx(dir < 0 ? 'Previous' : 'Next')}">${icons.chevron}</button>`
-  control.before(picker)
+  wrap.before(picker)
   picker.innerHTML = button(-1) + '<div class="choice"><span></span><div class="pips" aria-hidden="true"></div></div>' + button(1)
   const choice = picker.querySelector('.choice')!
-  choice.prepend(control)
-  // The value opens the full list. Radios and worded switches keep their save
-  // handlers and follow a native list, which needs no popup of our own.
-  if (!wrap) {
-    const list = document.createElement('select')
-    list.id = 'list-' + key
-    list.className = 'choice-list'
-    list.setAttribute('aria-label', label.textContent ?? key)
-    const labels = toggle ? switchLabels(key) : items.map(item => item.textContent?.trim() ?? '')
-    labels.forEach((text, index) => {
-      const option = new Option(text, String(index))
-      option.disabled = toggle ? toggle.disabled : items[index].disabled
-      list.add(option)
-    })
-    list.onchange = () => {
-      if (toggle) toggle.click()
-      else items[list.selectedIndex]?.click()
-    }
-    control.hidden = true
-    choice.prepend(list)
-  }
+  choice.prepend(wrap)
   syncPicker(row)
 }
 
@@ -93,9 +75,16 @@ export function prepareRow(row: HTMLElement, key: string): void {
 const wordedSwitches = ['hidePipelineBanner', 'autoMinimize']
 
 function relabel(row: HTMLElement, key: string, items: HTMLButtonElement[]): void {
-  if (state.definitions.get(key)?.advanced) {
+  const def = state.definitions.get(key)
+  if (def?.advanced) {
+    // The baseline leaves the setting to the game. Name the value it would
+    // use, so an unset row never looks like an Off switch.
     const baseline = row.querySelector('[data-seg-value="default"], option[value="default"]')
-    if (baseline) baseline.textContent = t('Console')
+    if (baseline) {
+      baseline.textContent = def.defaultDetail
+        ? `${t('Default')} (${formatChoiceLabel(def.defaultDetail)})`
+        : t('Default')
+    }
   }
   if (key === 'upscaler') {
     const taau = items.find((item) => item.dataset.segValue === 'off')
@@ -148,28 +137,16 @@ function mirrorSwitch(row: HTMLElement, key: string, group: HTMLElement): void {
 export function syncPicker(row: HTMLElement): void {
   const picker = row.querySelector<HTMLElement>('.picker')
   if (!picker) return
-  const items = choices(row)
   const select = picker.querySelector('select')!
-  const toggle = picker.querySelector('input')
-  if (toggle) select.selectedIndex = Number(toggle.checked)
-  else if (items.length) select.selectedIndex = items.findIndex(checked)
-  const index = select.selectedIndex
-  const custom = index < 0
-  const text = select.selectedOptions[0]?.textContent ?? t('Custom')
-  picker.querySelector<HTMLElement>('.choice > span:last-of-type')!.textContent =
-    row.dataset.rowKey === 'upscaler_mode' ? text.split(' · ')[0] : text
-  const count = select.length + Number(custom)
-  const pips = picker.querySelector<HTMLElement>('.pips')!
-  pips.classList.toggle('many', count > 7)
-  pips.innerHTML = count > 12 ? '' : Array.from({ length: count },
-    (_, i) => `<i class="${(custom ? count - 1 : index) === i ? 'on' : ''}"></i>`).join('')
   const open = (option: HTMLOptionElement) => !option.disabled
-  const disabled = !!toggle?.disabled || select.disabled || ![...select.options].some(open)
-  select.disabled = disabled
+  const options = [...select.options]
+  const index = select.selectedIndex
+  const disabled = select.disabled || !options.some(open)
   const [previous, next] = picker.querySelectorAll<HTMLButtonElement>('.step')
-  previous.disabled = disabled || (!custom && ![...select.options].slice(0, index).some(open))
-  next.disabled = disabled || (!custom && ![...select.options].slice(index + 1).some(open))
+  if (previous) previous.disabled = disabled || !options.slice(0, Math.max(index, 0)).some(open)
+  if (next) next.disabled = disabled || !options.slice(index + 1).some(open)
   picker.classList.toggle('locked', disabled)
+  if (select.isConnected) syncDropdowns(select)
 }
 
 /** Move one choice and stop at either end. A switch turns off to the left and on to the right. */
@@ -179,7 +156,7 @@ export function stepRow(row: HTMLElement, dir: number): void {
   const input = row.querySelector('input')
   if (select) {
     if (select.disabled) return
-    const options = [...select.options].filter((option) => !option.disabled)
+    const options = [...select.options].filter(optionAvailable)
     const index = options.findIndex((option) => option.selected)
     const next = options[index < 0 ? (dir > 0 ? 0 : options.length - 1) : index + dir]
     if (!next) return
@@ -351,7 +328,7 @@ export function showRow(row?: HTMLElement): void {
 export function rowShortcut(event: KeyboardEvent): boolean {
   if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return false
   const target = event.target as HTMLElement
-  if (target.closest('input:not([type=range],[type=checkbox]), textarea, [contenteditable], :popover-open'))
+  if (target.closest('input:not([type=range],[type=checkbox]), textarea, :is([contenteditable], :popover-open)'))
     return false
   const key = event.key
   const rows = [...document.querySelectorAll<HTMLElement>('#settings-content .setting-row')].filter(
@@ -391,8 +368,12 @@ export function rowShortcut(event: KeyboardEvent): boolean {
         ?? row.querySelector<HTMLElement>('button:not(.revert-btn, [data-kb-remove], [data-clear-path]), input')
       if (list) {
         if (list.disabled) return false
-        list.focus({ preventScroll: true })
-        list.showPicker?.()
+        const trigger = row.querySelector<HTMLButtonElement>('.picker .dropdown-trigger')
+        if (trigger) trigger.click()
+        else {
+          list.focus({ preventScroll: true })
+          list.showPicker?.()
+        }
       } else if (toggle) toggle.click()
       else {
         const items = choices(row)

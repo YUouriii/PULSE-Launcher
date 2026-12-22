@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod benchmark;
 mod bindings;
+mod boost;
 mod budget;
 mod config;
 mod cpu;
@@ -9,6 +11,8 @@ mod first_run;
 mod hardware;
 mod instance;
 mod mods;
+mod mod_browser;
+mod cache_verify;
 mod pcsetup;
 mod platform;
 mod process;
@@ -27,7 +31,7 @@ mod tests_contract;
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{Arc, Condvar, Mutex, MutexGuard, atomic::Ordering},
     time::{Duration, Instant},
 };
 
@@ -47,6 +51,7 @@ struct Launcher {
     settings_io: Arc<Mutex<bool>>,
     session: Arc<Mutex<quick_play::Session>>,
     runner: process::Runner,
+    benchmark: Arc<benchmark::Control>,
 }
 
 impl Launcher {
@@ -60,6 +65,7 @@ impl Launcher {
             settings_io: Arc::default(),
             session: Arc::default(),
             runner: process::Runner::default(),
+            benchmark: Arc::default(),
         }
     }
 }
@@ -164,7 +170,12 @@ fn boost_on_start_if_enabled(config_path: &std::path::Path) {
 
 fn load_bootstrap(state: &Launcher) -> Reply<Bootstrap> {
     let _boost_cfg = state.base.join("launcher-config.json");
-    std::thread::spawn(move || boost_on_start_if_enabled(&_boost_cfg));
+    let boost_state = state.base.clone();
+    std::thread::spawn(move || {
+        // Undo a Play Boost left behind by a launcher that died mid-game.
+        boost::recover(&boost_state);
+        boost_on_start_if_enabled(&_boost_cfg);
+    });
     load_when_available(state, || {})
 }
 
@@ -221,7 +232,7 @@ fn settings_write(io: &Mutex<bool>) -> Reply<MutexGuard<'_, bool>> {
     Ok(frozen)
 }
 
-// Adapted from pLexiiCoGrapher's skuza-oss/vodka#1394. Always take operations
+// Adapted from pLexiiCoGrapher's upstream#1394. Always take operations
 // first. While it is held, no update can freeze the launcher, so operations
 // that don't touch settings can release the second guard immediately.
 fn begin_operation<'a>(
@@ -237,7 +248,7 @@ fn freeze_for_update<T>(state: &Launcher, update: impl FnOnce() -> Result<T>) ->
     let (_operation, mut frozen) =
         begin_operation(state, "Another installation or update is already in progress")
             .map_err(anyhow::Error::msg)?;
-    ensure!(!state.runner.busy(), "Stop VODKA before installing an update");
+    ensure!(!state.runner.busy(), "Stop PULSE before installing an update");
     // A PC probe may be waiting on the NVIDIA driver. Never freeze editing
     // behind it. New probes must pass the settings gate after taking this lock.
     let checks = state.pc_checks.try_lock()
@@ -331,7 +342,7 @@ fn updater_success_rejects_late_operations_and_cannot_be_thawed_by_a_retry() {
     let change = change_mod(&state, || -> Result<()> { panic!("changed mods") });
     assert_eq!(change.unwrap_err(), frozen);
     assert_eq!(guarded_pc_checks(&state, || ()).unwrap_err(), frozen);
-    let install = runtime_operation(&state, &state.base.join("vodka.exe"), false, |_| panic!("installed"));
+    let install = runtime_operation(&state, &state.base.join("pulse.exe"), false, |_| panic!("installed"));
     assert_eq!(install.err().unwrap().to_string(), frozen);
     assert!(*state.settings_io.try_lock().unwrap());
     assert!(state.operations.try_lock().is_ok());
@@ -341,7 +352,7 @@ fn updater_success_rejects_late_operations_and_cannot_be_thawed_by_a_retry() {
 fn automatic_runtime_install_only_reserves_the_installation() {
     let temp = tempfile::tempdir().unwrap();
     let state = Launcher::new(temp.path().to_owned());
-    let exe = state.base.join("vodka.exe");
+    let exe = state.base.join("pulse.exe");
     fs::write(&exe, b"fixture").unwrap();
     runtime_operation(&state, &exe, true, |root| {
         assert!(begin_operation(&state, "busy").is_ok());
@@ -356,7 +367,7 @@ fn automatic_runtime_install_only_reserves_the_installation() {
 fn updater_runtime_install_keeps_operations_exclusive_and_settings_available() {
     let temp = tempfile::tempdir().unwrap();
     let state = Launcher::new(temp.path().to_owned());
-    let exe = state.base.join("vodka.exe");
+    let exe = state.base.join("pulse.exe");
     fs::write(&exe, b"fixture").unwrap();
     runtime_operation(&state, &exe, false, |_| {
         assert!(!*state.settings_io.try_lock().unwrap());
@@ -377,10 +388,38 @@ fn save_config(
     app: AppHandle,
     state: State<'_, Launcher>,
     memory: State<'_, window_state::Memory>,
-    config: Config,
+    mut config: Config,
 ) -> Reply<()> {
     let _lock = settings_write(&state.settings_io)?;
-    reply(platform::ready(&state.base).and_then(|_| config.save(&state.base)))?;
+    reply(platform::ready(&state.base).and_then(|_| {
+        // Mark explicit core selection only when the user changed the path away from
+        // the bundled/default core. Auto-migration keeps this false.
+        let previous = Config::read_saved(&state.base).ok().flatten();
+        let bundled = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("pulse.exe")));
+        let is_bundled = |p: &std::path::Path| {
+            bundled
+                .as_ref()
+                .and_then(|b| Some((p.canonicalize().ok()?, b.canonicalize().ok()?)))
+                .is_some_and(|(a, b)| a == b)
+        };
+        if let Some(prev) = previous.as_ref() {
+            if prev.paths.larp_exe != config.paths.larp_exe {
+                config.paths.larp_exe_user_selected = !is_bundled(&config.paths.larp_exe);
+            } else {
+                // Preserve explicit flag; allow "keep selected core" to escalate false -> true.
+                config.paths.larp_exe_user_selected =
+                    prev.paths.larp_exe_user_selected || config.paths.larp_exe_user_selected;
+            }
+        } else {
+            // First save: treat non-bundled discovered path as non-explicit default.
+            config.paths.larp_exe_user_selected = config.paths.larp_exe_user_selected
+                && !config.paths.larp_exe.as_os_str().is_empty()
+                && !is_bundled(&config.paths.larp_exe);
+        }
+        config.save(&state.base)
+    }))?;
     memory.set_enabled(config.remember_window_state);
     window_state::sync_windows_chrome(&app, &config.theme);
     Ok(())
@@ -557,7 +596,7 @@ fn runtime_operation(
     };
     if state.runner.busy() {
         return Err(instance::InstallBusy(
-            "Stop the current VODKA operation before installing runtimes".into(),
+            "Stop the current PULSE operation before installing runtimes".into(),
         ).into());
     }
     let root = process::runtime_dir(exe)?;
@@ -715,6 +754,23 @@ async fn import_runtime(
 }
 
 #[tauri::command]
+async fn remove_runtime(
+    state: State<'_, Launcher>,
+    larp_exe: PathBuf,
+    id: String,
+) -> Reply<Vec<runtimes::Status>> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        reply(runtime_operation(&state, &larp_exe, false, |root| {
+            platform::validate_runtime(&larp_exe)?;
+            runtimes::remove(root, &id)
+        }))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn check_update() -> Reply<updater::UpdateInfo> {
     platform::authorize_update()?;
     async_runtime::spawn_blocking(|| reply(updater::check()))
@@ -753,14 +809,17 @@ const COMMUNITY_LINKS: &[(&str, &str)] = &[
     ("sdk-license", "https://learn.microsoft.com/legal/windows-sdk/license"),
     ("releases", "https://github.com/YUouriii/PULSE-Launcher/releases"),
     ("report-issue", diagnostics::ISSUE_URL),
+    ("website", "https://vodka.build/"),
+    ("fluxer", "https://fluxer.gg/KWtkSeP9"),
     ("github", "https://github.com/YUouriii/PULSE-Launcher"),
-    ("kofi", "https://github.com/YUouriii/PULSE-Launcher"),
+    ("kofi", "https://ko-fi.com/skuza"),
     ("larpcity-releases", "https://github.com/larpcity/larp/releases"),
     ("nvidia-driver", "https://www.nvidia.com/en-us/geforce/drivers/"),
+    ("virage", "https://github.com/VIrage-bench/VIrage"),
 ];
 
-/// The folder `vodka.exe` runs from (its runtimes, the MFG ini), or the
-/// launcher's own folder when vodka.exe is not chosen yet.
+/// The folder `pulse.exe` runs from (its runtimes, the MFG ini), or the
+/// launcher's own folder when pulse.exe is not chosen yet.
 fn runtime_root(state: &Launcher, config: &Config) -> PathBuf {
     process::runtime_dir(&config.paths.larp_exe).unwrap_or_else(|_| state.base.clone())
 }
@@ -879,6 +938,11 @@ fn check_mods_dir(config: Config, path: PathBuf) -> Reply<PathBuf> {
 }
 
 #[tauri::command]
+fn default_mods_dir(config: Config) -> Reply<PathBuf> {
+    reply(mods::default_mods_dir(&config))
+}
+
+#[tauri::command]
 fn toggle_mod(state: State<'_, Launcher>, config: Config, path: PathBuf, enabled: bool) -> Reply<PathBuf> {
     change_mod(&state, || mods::set_enabled(&config, &path, enabled))
 }
@@ -891,6 +955,11 @@ fn toggle_vise(state: State<'_, Launcher>, config: Config, enabled: bool) -> Rep
 #[tauri::command]
 fn toggle_vise_item(state: State<'_, Launcher>, config: Config, kind: String, name: String, enabled: bool) -> Reply<()> {
     change_mod(&state, || mods::set_vise_item_enabled(&config, &kind, &name, enabled))
+}
+
+#[tauri::command]
+fn install_mods(state: State<'_, Launcher>, config: Config, paths: Vec<PathBuf>) -> Reply<mods::InstallResult> {
+    change_mod(&state, || mods::install_mods(&config, &paths))
 }
 
 #[tauri::command]
@@ -935,9 +1004,9 @@ fn open_cache_rejects_missing_or_relative_paths_without_creating_them() {
 }
 
 /// The build's identity (`build.rs`), kept in the executable as
-/// `VODKA-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
+/// `PULSE-BUILD-ID:<id>;` for scripts/build-release.ps1 to check.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+static BUILD_ID: &str = concat!("PULSE-BUILD-ID:", env!("PULSE_BUILD_ID"), ";");
 
 fn startup_failure(app: &AppHandle, error: anyhow::Error) {
     let message = format!("{error:#}");
@@ -996,10 +1065,12 @@ fn main() {
         eprintln!("{error}");
         std::process::exit(1);
     }
+    #[cfg(all(target_os = "linux", not(test)))]
+    platform::prefer_software_webview();
     // Keep the release identity in stripped ELF binaries under linker GC.
     #[cfg(target_os = "linux")]
     std::hint::black_box(concat!(
-        "VODKA-SOURCE:", env!("VODKA_SOURCE_COMMIT"), ":", env!("CARGO_PKG_VERSION"), ";"
+        "PULSE-SOURCE:", env!("PULSE_SOURCE_COMMIT"), ":", env!("CARGO_PKG_VERSION"), ";"
     ));
     std::hint::black_box(BUILD_ID);
     tauri::Builder::default()
@@ -1015,6 +1086,9 @@ fn main() {
                 && (window.state::<Launcher>().runner.busy() || updater::busy())
             {
                 api.prevent_close();
+            }
+            if matches!(event, WindowEvent::Destroyed) {
+                window.state::<Launcher>().benchmark.stop();
             }
             window_state::event(window, event);
         })
@@ -1040,6 +1114,12 @@ fn main() {
             reset_bindings,
             start_process,
             stop_process,
+            benchmark_history,
+            open_benchmark_run,
+            delete_benchmark_run,
+            start_benchmark,
+            stop_benchmark,
+            save_benchmark_report,
             diagnostics::build_diagnostics,
             runtime_status,
             runtimes::open_runtime_folder,
@@ -1048,13 +1128,22 @@ fn main() {
             cancel_runtime_batch,
             install_runtimes,
             import_runtime,
+            remove_runtime,
             check_update,
             previous_releases,
             install_update,
             open_logs,
             open_cache,
             list_mods,
+            mod_browser::fetch_mods,
+            mod_browser::fetch_mod_detail,
+            mod_browser::fetch_mod_image,
+            mod_browser::open_mod_page,
+            install_mods,
+            cache_verify::verify_cache,
+            cache_verify::repair_cache,
             check_mods_dir,
+            default_mods_dir,
             toggle_mod,
             open_mods_folder,
             toggle_vise,
@@ -1075,7 +1164,7 @@ fn main() {
             save_import::commands::open_saves_folder,
         ])
         .run(tauri::generate_context!())
-        .expect("VODKA Launcher failed to start");
+        .expect("PULSE Launcher failed to start");
 }
 
 // Preserve existing installations without selecting a developer-specific drive
@@ -1098,7 +1187,9 @@ fn release_only_reuses_an_existing_legacy_configuration() {
 }
 
 fn portable_directory(dir: &Path) -> bool {
-    dir.join("launcher-config.json").is_file() || dir.join("vodka-portable.txt").is_file()
+    dir.join("launcher-config.json").is_file()
+        || dir.join("pulse-portable.txt").is_file()
+        || dir.join("vodka-portable.txt").is_file()
 }
 
 #[test]
@@ -1106,7 +1197,7 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     let temp = tempfile::tempdir().unwrap();
     let dir = temp.path();
     assert!(!portable_directory(dir));
-    let marker = dir.join("vodka-portable.txt");
+    let marker = dir.join("pulse-portable.txt");
     fs::write(&marker, b"").unwrap();
     assert!(portable_directory(dir));
     assert!(!dir.join("launcher-config.json").exists());
@@ -1115,4 +1206,100 @@ fn portable_mode_accepts_a_marker_or_an_existing_configuration() {
     assert!(!portable_directory(dir));
     fs::write(dir.join("launcher-config.json"), b"{}").unwrap();
     assert!(portable_directory(dir));
+}
+
+#[tauri::command]
+fn benchmark_history(state: State<'_, Launcher>, cache_dir: PathBuf) -> benchmark::Overview {
+    benchmark::overview(&state.base, &state.benchmark, &cache_dir)
+}
+
+#[tauri::command]
+fn open_benchmark_run(state: State<'_, Launcher>, id: String) -> Reply<()> {
+    reply(benchmark::run_directory(&state.base, &id).and_then(|dir| open_directory(&dir)))
+}
+
+#[tauri::command]
+async fn delete_benchmark_run(state: State<'_, Launcher>, id: String) -> Reply<()> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let (_operation, _settings) =
+            begin_operation(&state, "Another launcher operation is in progress")?;
+        reply(benchmark::delete_run(&state.base, &id, &state.benchmark))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+struct ActiveBenchmark<'a>(&'a benchmark::Control);
+
+impl Drop for ActiveBenchmark<'_> {
+    fn drop(&mut self) {
+        self.0.active.store(false, Ordering::Release);
+    }
+}
+
+#[test]
+fn benchmark_unwind_clears_active() {
+    let control = benchmark::Control::default();
+    control.active.store(true, Ordering::Release);
+    let result = std::panic::catch_unwind(|| {
+        let _active = ActiveBenchmark(&control);
+        panic!("runner stopped unexpectedly");
+    });
+    assert!(result.is_err());
+    assert!(!control.active.load(Ordering::Acquire));
+}
+
+#[tauri::command]
+async fn start_benchmark(
+    state: State<'_, Launcher>,
+    config: Config,
+    request: benchmark::Request,
+) -> Reply<()> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let (_operation, settings) =
+            begin_operation(&state, "Another installation or update is already in progress")?;
+        drop(settings);
+        if state.runner.busy() {
+            return Err("Close the game before starting VIrage.".into());
+        }
+        // The operation lock serializes starts and run deletion.
+        let cancel = state.benchmark.reset();
+        state.benchmark.active.store(true, Ordering::Release);
+        let _active = ActiveBenchmark(&state.benchmark);
+        reply(benchmark::run(&state.base, &config, &request, &cancel))
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn stop_benchmark(state: State<'_, Launcher>) {
+    state.benchmark.stop();
+}
+
+#[tauri::command]
+async fn save_benchmark_report(app: AppHandle, png: Vec<u8>) -> Reply<bool> {
+    use tauri_plugin_dialog::DialogExt;
+
+    if !png.starts_with(b"\x89PNG\r\n\x1a\n") || png.len() > 16 * 1024 * 1024 {
+        return Err("Invalid benchmark report image".into());
+    }
+    async_runtime::spawn_blocking(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .add_filter("PNG", &["png"])
+            .set_file_name("vodka-virage-benchmark.png")
+            .blocking_save_file()
+        else {
+            return Ok(false);
+        };
+        let path = file.into_path().map_err(|error| error.to_string())?;
+        reply(settings::atomic_write(&path, &png))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }

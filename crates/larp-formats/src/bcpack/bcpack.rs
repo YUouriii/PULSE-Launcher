@@ -403,7 +403,7 @@ fn decode_impl(
 
 // The encoder can omit one or two trailing zero bytes from the normalized
 // state. See @wish131400's single-block streams (larpcity/larp#1855) and
-// @SergeAx's fast-bcpack decoder (skuza-oss/vodka#470).
+// @SergeAx's fast-bcpack decoder (upstream#470).
 fn legal_end(x: u32) -> bool {
     x == LOW || x == LOW >> 8 || x == LOW >> 16
 }

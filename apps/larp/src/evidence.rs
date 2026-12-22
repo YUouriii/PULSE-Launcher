@@ -62,7 +62,7 @@ impl Stream {
     fn emit(&mut self, out: &mut impl Write, event: &str, fields: &str) -> Result<()> {
         let (qpc, utc) = self.clock.stamp()?;
         let line = format!(
-            "VODKA_EVIDENCE {{\"event\":{},\"pid\":{},\"processStartUtc\":\"{}\",\"utc\":\"{utc}\",\"qpcNs\":{qpc}{fields}}}\n",
+            "PULSE_EVIDENCE {{\"event\":{},\"pid\":{},\"processStartUtc\":\"{}\",\"utc\":\"{utc}\",\"qpcNs\":{qpc}{fields}}}\n",
             quote(event),
             std::process::id(),
             self.clock.start
@@ -379,7 +379,7 @@ mod tests {
             ("LARP_VIGNETTE", "off"),
             ("LARP_DISPLAY_MODE", "fullscreen"),
             ("LARP_WEATHER", "storm"),
-            ("LARP_RAIN_FIX", "on"),
+            ("LARP_RAIN_FIX", " On "),
             ("LARP_EVIDENCE_TEST_SOURCE_FALLBACK", "1"),
         ];
         options(ini, &env, Console::SeriesX).unwrap()
@@ -457,9 +457,12 @@ mod tests {
     fn weather_combinations_and_missing_inputs() {
         for (fix, label) in [
             (None, "track"),
+            (Some("0"), "off"),
             (Some("1"), "on"),
-            (Some("off"), "off"),
-            (Some("true"), "on"),
+            (Some("OFF"), "off"),
+            (Some("on"), "on"),
+            (Some(" False "), "off"),
+            (Some("tRuE"), "on"),
         ] {
             let vars = fix.map(|v| vec![("LARP_RAIN_FIX", v)]).unwrap_or_default();
             let text = options("", &vars, Console::SeriesX)
@@ -498,7 +501,7 @@ mod tests {
 
     #[test]
     fn unset_telemetry_emits_nothing_even_with_fallback_requested() {
-        if env::var_os("VODKA_TEST_OPT_OUT_CHILD").is_some() {
+        if env::var_os("PULSE_TEST_OPT_OUT_CHILD").is_some() {
             assert!(begin(Path::new("nonexistent"), true).unwrap().is_none());
             assert!(begin(Path::new("nonexistent"), false).unwrap().is_none());
             observe("sample", &[]);
@@ -518,13 +521,13 @@ mod tests {
             .env_remove("LARP_EVIDENCE_TELEMETRY")
             .env_remove("LARP_EVIDENCE_INVENTORY")
             .env("LARP_EVIDENCE_TEST_SOURCE_FALLBACK", "1")
-            .env("VODKA_TEST_OPT_OUT_CHILD", "1")
+            .env("PULSE_TEST_OPT_OUT_CHILD", "1")
             .output()
             .unwrap();
         assert!(result.status.success());
         assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
         for log in [&result.stdout, &result.stderr] {
-            assert!(!String::from_utf8_lossy(log).contains("VODKA_EVIDENCE "));
+            assert!(!String::from_utf8_lossy(log).contains("PULSE_EVIDENCE "));
         }
     }
 
@@ -582,8 +585,8 @@ mod tests {
         let root = &dir.0;
         fs::create_dir_all(root.join("shader-replace/nvidia-od")).unwrap();
         for name in [
-            "vodka.exe",
-            "vodka-launcher.exe",
+            "pulse.exe",
+            "pulse-launcher.exe",
             "shader-replace/a.dxil",
             "shader-replace/nvidia-od/b.dxil",
             "data-\u{1f4c1}.bin",
@@ -601,9 +604,9 @@ mod tests {
         assert_eq!(inventory::verify(root, json).unwrap(), expected);
         for bad in [
             json.replace(expected, &"0".repeat(64)),
-            json.replace("vodka.exe", "../vodka.exe"),
-            json.replace("vodka.exe", "NUL.exe"),
-            json.replace("vodka.exe", "vodka.exe:alt"),
+            json.replace("pulse.exe", "../pulse.exe"),
+            json.replace("pulse.exe", "NUL.exe"),
+            json.replace("pulse.exe", "pulse.exe:alt"),
             json.replacen("\"role\"", "\"path\"", 1),
             format!("{json}0"),
         ] {
@@ -643,7 +646,7 @@ mod tests {
     #[test]
     fn observer_preserves_early_checkpoints_and_ends_once() {
         // Isolate the process-wide observer and inspect its flushed stdout.
-        if env::var_os("VODKA_TEST_OBSERVER_CHILD").is_some() {
+        if env::var_os("PULSE_TEST_OBSERVER_CHILD").is_some() {
             let launch = Launch {
                 bridge: Bridge {
                     install: |observer, force| {
@@ -675,14 +678,14 @@ mod tests {
                 "evidence::tests::observer_preserves_early_checkpoints_and_ends_once",
                 "--nocapture",
             ])
-            .env("VODKA_TEST_OBSERVER_CHILD", "1")
+            .env("PULSE_TEST_OBSERVER_CHILD", "1")
             .output()
             .unwrap();
         assert!(result.status.success(), "{result:?}");
         let stdout = String::from_utf8(result.stdout).unwrap();
         let events: Vec<_> = stdout
             .lines()
-            .filter_map(|line| line.split_once("VODKA_EVIDENCE ").map(|(_, json)| json))
+            .filter_map(|line| line.split_once("PULSE_EVIDENCE ").map(|(_, json)| json))
             .collect();
         assert_eq!(events.len(), 4, "{stdout}");
         for (line, name) in events
@@ -739,7 +742,7 @@ mod tests {
     fn full_accepts_the_gameplay_console() {
         use clap::Parser;
         let cli = crate::Cli::try_parse_from([
-            "vodka",
+            "pulse",
             "prepare-shaders",
             "--prepare-mode",
             "full",

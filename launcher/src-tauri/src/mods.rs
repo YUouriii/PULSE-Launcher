@@ -4,7 +4,7 @@
 use std::{
     collections::{HashMap, HashSet},
     env, fs,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::{Component, Path, PathBuf},
 };
 
@@ -101,7 +101,7 @@ fn is_reparse_point(attributes: u32) -> bool {
 }
 
 // symlink_metadata also sees dangling links, which must never count as free names.
-fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+pub(crate) fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
     let meta = match fs::symlink_metadata(path) {
         Ok(meta) => meta,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -153,7 +153,7 @@ fn check_dir(dir: &Path) -> Result<bool> {
 
 fn runner(config: &Config) -> Result<&Path> {
     let exe = &config.paths.larp_exe;
-    let dir = exe.parent().context("Choose the VODKA core in Settings → Launcher → Folders first.")?;
+    let dir = exe.parent().context("Choose the PULSE core in Settings → Launcher → Folders first.")?;
     ensure!(
         check_dir(dir)?
             && exe
@@ -700,6 +700,12 @@ fn create_dir(dir: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn default_mods_dir(config: &Config) -> Result<PathBuf> {
+    let dir = runner(config)?.join("mods");
+    create_dir(&dir)?;
+    Ok(dir)
+}
+
 pub fn open_target(config: &Config, kind: &str) -> Result<PathBuf> {
     let dir = match kind {
         "default" => runner(config)?.join("mods"),
@@ -852,6 +858,391 @@ pub fn set_vise_item_enabled(config: &Config, kind: &str, name: &str, enabled: b
     move_file(&item.path, &target)
 }
 
+const MAX_INSTALL_FILE_BYTES: u64 = 256 * 1024 * 1024;
+const MAX_INSTALL_SCRIPT_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_INSTALL_UNPACKED: u64 = 512 * 1024 * 1024;
+const MAX_INSTALL_MOD_FILES: usize = 32;
+const MAX_ARCHIVE_ENTRIES: usize = 512;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallResult {
+    pub installed: Vec<String>,
+    pub folder: PathBuf,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InstallTarget {
+    Native,
+    ViseScript,
+}
+
+struct StagedMod {
+    name: String,
+    target: InstallTarget,
+    path: PathBuf,
+}
+
+fn validate_install_name(name: &str, target: InstallTarget) -> Result<()> {
+    let supported = match target {
+        InstallTarget::Native => native_kind(name).is_some(),
+        InstallTarget::ViseScript => ext_is(name, "luau"),
+    };
+    ensure!(
+        supported,
+        "Unsupported mod file: {name}. Use .dll, .asi, or a .zip archive with .dll/.asi files at the top level."
+    );
+    ensure!(
+        safe_name(name)
+            && !name.starts_with('.')
+            && !name.ends_with(['.', ' '])
+            && name.len() <= 200,
+        "Invalid mod file name: {name}"
+    );
+    ensure!(
+        !runtime_file(name),
+        "{name} is a runtime file and cannot be installed as a mod."
+    );
+    Ok(())
+}
+
+fn ignorable_archive_extra(name: &str) -> bool {
+    ["txt", "md", "json", "png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "pdf", "ini", "cfg", "toml", "yml", "yaml", "rtf", "csv", "log", "html", "htm", "xml"]
+        .into_iter()
+        .any(|ext| ext_is(name, ext))
+}
+
+fn executable_archive_file(name: &str) -> bool {
+    ["exe", "com", "scr", "msi", "bat", "cmd", "ps1", "lnk", "vbs", "js"]
+        .into_iter()
+        .any(|ext| ext_is(name, ext))
+}
+
+fn copy_mod_stream(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    name: &str,
+    limit: u64,
+    require_mz: bool,
+) -> Result<u64> {
+    if require_mz {
+        let mut header = [0u8; 2];
+        reader
+            .read_exact(&mut header)
+            .map_err(|_| anyhow::anyhow!("{name} is not a valid Windows mod library (.dll or .asi)."))?;
+        ensure!(
+            header == *b"MZ",
+            "{name} is not a valid Windows mod library (.dll or .asi)."
+        );
+        writer.write_all(&header)?;
+    }
+    let mut copied = if require_mz { 2u64 } else { 0u64 };
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        copied += read as u64;
+        ensure!(copied <= limit, "{name} is too large to install.");
+        writer.write_all(&buffer[..read])?;
+    }
+    ensure!(copied > 0, "{name} is empty and cannot be installed.");
+    Ok(copied)
+}
+
+fn stage_archive(
+    source: &Path,
+    stage_dir: &Path,
+    staged: &mut Vec<StagedMod>,
+    counter: &mut usize,
+) -> Result<()> {
+    let meta = metadata(source)?.context("Choose an existing mod archive.")?;
+    ensure!(meta.is_file(), "Choose a mod file, not a folder.");
+    ensure!(
+        meta.len() <= MAX_INSTALL_FILE_BYTES,
+        "{} is too large to install as a mod archive.",
+        source.display()
+    );
+    let file = fs::File::open(source).with_context(|| format!("Opening {}", source.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .with_context(|| format!("{} is not a valid .zip archive.", source.display()))?;
+    ensure!(
+        archive.len() <= MAX_ARCHIVE_ENTRIES,
+        "{} contains too many files.",
+        source.display()
+    );
+    let archive_label = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(".zip")
+        .to_owned();
+    let mut declared_total = 0u64;
+    let mut found = 0usize;
+    let mut ignored = 0usize;
+    for index in 0..archive.len() {
+        let mut member = archive
+            .by_index(index)
+            .with_context(|| format!("Reading {archive_label}"))?;
+        ensure!(
+            !member.encrypted(),
+            "{archive_label} is password-protected. Extract it yourself and add the mod files manually."
+        );
+        ensure!(
+            !member.is_symlink(),
+            "{archive_label} contains symbolic links, which are not supported."
+        );
+        if member.is_dir() {
+            continue;
+        }
+        let raw_name = member.name().to_owned();
+        let nested = || {
+            anyhow::anyhow!(
+                "{archive_label} has files inside subfolders. Extract it first and move the .dll or .asi files to the top level, or install the files one by one."
+            )
+        };
+        ensure!(!raw_name.is_empty(), "Invalid file name in {archive_label}.");
+        ensure!(
+            !raw_name.contains(['/', '\\']),
+            "{archive_label} has files inside subfolders. Extract it first and move the .dll or .asi files to the top level, or install the files one by one."
+        );
+        ensure!(
+            !raw_name.chars().any(char::is_control),
+            "Invalid file name in {archive_label}."
+        );
+        match member.enclosed_name().as_deref().and_then(Path::file_name) {
+            Some(single) if single == std::ffi::OsStr::new(&raw_name) => (),
+            _ => return Err(nested()),
+        }
+        let is_mod = native_kind(&raw_name).is_some();
+        let is_script = ext_is(&raw_name, "luau");
+        if !is_mod && !is_script {
+            if ext_is(&raw_name, "zip") {
+                bail!("{archive_label} contains another archive ({raw_name}). Extract it and install the mod files directly.");
+            }
+            if is_script_ext(&raw_name) {
+                bail!("{raw_name} is not a supported VISE script. VISE only loads .luau scripts.");
+            }
+            if executable_archive_file(&raw_name) {
+                bail!("{archive_label} contains an executable ({raw_name}), which cannot be installed as a mod.");
+            }
+            if ignorable_archive_extra(&raw_name) {
+                ignored += 1;
+                continue;
+            }
+            bail!("{archive_label} contains an unsupported file: {raw_name}. Only .dll and .asi mods can be installed automatically.");
+        }
+        let target = if is_script {
+            InstallTarget::ViseScript
+        } else {
+            InstallTarget::Native
+        };
+        validate_install_name(&raw_name, target)?;
+        let limit = match target {
+            InstallTarget::Native => MAX_INSTALL_FILE_BYTES,
+            InstallTarget::ViseScript => MAX_INSTALL_SCRIPT_BYTES,
+        };
+        ensure!(member.size() <= limit, "{raw_name} is too large to install.");
+        declared_total = declared_total.saturating_add(member.size());
+        ensure!(
+            declared_total <= MAX_INSTALL_UNPACKED,
+            "{archive_label} expands to too much data."
+        );
+        ensure!(
+            staged.len() < MAX_INSTALL_MOD_FILES,
+            "Too many mod files selected at once. Install at most {MAX_INSTALL_MOD_FILES} files."
+        );
+        let staged_path = stage_dir.join(format!("{counter}"));
+        *counter += 1;
+        let mut out = fs::File::create(&staged_path)
+            .with_context(|| format!("Staging {}", raw_name))?;
+        let copied = copy_mod_stream(
+            &mut member,
+            &mut out,
+            &raw_name,
+            limit,
+            target == InstallTarget::Native,
+        )?;
+        out.flush()?;
+        drop(out);
+        ensure!(
+            copied == member.size(),
+            "{raw_name} in {archive_label} is damaged (size mismatch)."
+        );
+        found += 1;
+        staged.push(StagedMod {
+            name: raw_name,
+            target,
+            path: staged_path,
+        });
+    }
+    ensure!(
+        found > 0,
+        "No .dll or .asi mod files were found in {archive_label}{}.",
+        if ignored > 0 { " (only other files were present)" } else { "" }
+    );
+    Ok(())
+}
+
+fn is_script_ext(name: &str) -> bool {
+    ext_is(name, "lua") || ext_is(name, "luau")
+}
+
+fn stage_source(
+    source: &Path,
+    stage_dir: &Path,
+    staged: &mut Vec<StagedMod>,
+    counter: &mut usize,
+) -> Result<()> {
+    ensure!(
+        source.is_absolute(),
+        "Choose a local mod file to install."
+    );
+    let meta = metadata(source)?.with_context(|| format!("{} was not found.", source.display()))?;
+    ensure!(meta.is_file(), "{} is a folder. Drop a .dll, .asi, or .zip mod file instead.", source.display());
+    let name = source
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::to_owned)
+        .with_context(|| format!("Invalid file name: {}", source.display()))?;
+    if ext_is(&name, "zip") {
+        return stage_archive(source, stage_dir, staged, counter);
+    }
+    let target = if native_kind(&name).is_some() {
+        InstallTarget::Native
+    } else if ext_is(&name, "luau") {
+        InstallTarget::ViseScript
+    } else if is_script_ext(&name) {
+        bail!("{name} is not a supported VISE script. VISE only loads .luau scripts.");
+    } else if executable_archive_file(&name) {
+        bail!("{name} is an executable, not a mod. Only .dll, .asi, and flat .zip mod archives can be installed.");
+    } else {
+        bail!("Unsupported file type: {name}. Choose a .dll, .asi, or a flat .zip mod archive.");
+    };
+    validate_install_name(&name, target)?;
+    let limit = match target {
+        InstallTarget::Native => MAX_INSTALL_FILE_BYTES,
+        InstallTarget::ViseScript => MAX_INSTALL_SCRIPT_BYTES,
+    };
+    ensure!(meta.len() <= limit, "{name} is too large to install.");
+    ensure!(
+        staged.len() < MAX_INSTALL_MOD_FILES,
+        "Too many mod files selected at once. Install at most {MAX_INSTALL_MOD_FILES} files."
+    );
+    let staged_path = stage_dir.join(format!("{counter}"));
+    *counter += 1;
+    let mut input = fs::File::open(source).with_context(|| format!("Opening {}", source.display()))?;
+    let mut output = fs::File::create(&staged_path).with_context(|| format!("Staging {name}"))?;
+    copy_mod_stream(
+        &mut input,
+        &mut output,
+        &name,
+        limit,
+        target == InstallTarget::Native,
+    )?;
+    output.flush()?;
+    staged.push(StagedMod {
+        name,
+        target,
+        path: staged_path,
+    });
+    Ok(())
+}
+
+fn existing_mod_names(dir: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
+    if !check_dir(dir)? {
+        return Ok(names);
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if let Ok(name) = entry.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+/// Install user-chosen .dll/.asi mods and flat .zip archives into the default
+/// mods folder. VISE .luau scripts are only accepted when VISE is installed and
+/// its scripts folder can be resolved safely. Never overwrites existing files.
+pub fn install_mods(config: &Config, sources: &[PathBuf]) -> Result<InstallResult> {
+    ensure!(
+        !sources.is_empty(),
+        "Choose a .dll, .asi, or flat .zip mod file to install."
+    );
+    let runner_dir = runner(config)?;
+    let stage = tempfile::Builder::new()
+        .prefix(".pulse-install-")
+        .tempdir_in(runner_dir)
+        .with_context(|| "Creating a temporary install folder")?;
+    let mut staged = Vec::new();
+    let mut counter = 0usize;
+    for source in sources {
+        stage_source(source, stage.path(), &mut staged, &mut counter)?;
+    }
+    ensure!(!staged.is_empty(), "No mod files were found to install.");
+    let mut planned = HashSet::new();
+    for item in &staged {
+        ensure!(
+            planned.insert(item.name.to_ascii_lowercase()),
+            "{} is included more than once. Remove duplicates and try again.",
+            item.name
+        );
+    }
+    let mut target = staged[0].target;
+    for item in &staged[1..] {
+        ensure!(
+            item.target == target,
+            "This selection mixes native mods and VISE scripts. Install them separately."
+        );
+        target = item.target;
+    }
+    let folder = match target {
+        InstallTarget::Native => runner_dir.join("mods"),
+        InstallTarget::ViseScript => {
+            let root = vise_root(config)?.context(
+                "VISE is not installed in your PULSE folder, so VISE scripts cannot be placed automatically. Install VISE first, or use a .dll or .asi mod.",
+            )?;
+            let settings = vise_config(root)?;
+            settings.scripts
+        }
+    };
+    create_dir(&folder)?;
+    let mut existing = existing_mod_names(&folder)?;
+    if target == InstallTarget::ViseScript {
+        existing.extend(existing_mod_names(&folder.join(".disabled"))?);
+    }
+    let existing_bases: HashSet<String> = existing
+        .iter()
+        .map(|name| loaded_name(name).0.to_ascii_lowercase())
+        .collect();
+    for item in &staged {
+        ensure!(
+            !existing_bases.contains(&item.name.to_ascii_lowercase()),
+            "A mod named {0} is already installed. Remove the existing copy before installing a new one.",
+            item.name
+        );
+    }
+    let mut installed = Vec::new();
+    for item in &staged {
+        let destination = folder.join(&item.name);
+        if let Err(error) = rename_new(&item.path, &destination) {
+            for name in &installed {
+                let _ = fs::remove_file(folder.join(name));
+            }
+            return Err(error).with_context(|| {
+                format!(
+                    "Installing {}. Close the game and make sure the mods folder is writable.",
+                    item.name
+                )
+            });
+        }
+        installed.push(item.name.clone());
+    }
+    Ok(InstallResult { installed, folder })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -867,7 +1258,7 @@ mod tests {
             let temp = tempfile::tempdir().unwrap();
             let root = temp.path().join("runner");
             let mut config = Config::default();
-            config.paths.larp_exe = root.join("vodka.exe");
+            config.paths.larp_exe = root.join("pulse.exe");
             config.paths.mods_dir = temp.path().join("user mods");
             config.paths.game_dir = temp.path().join("game");
             for dir in [&root, &config.paths.mods_dir, &config.paths.game_dir] {
@@ -891,6 +1282,185 @@ mod tests {
             );
             fs::write(self.root.join(PROXY), proxy).unwrap();
         }
+    }
+
+    fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        {
+            let mut writer = zip::ZipWriter::new(&mut cursor);
+            for (name, data) in entries {
+                writer
+                    .start_file(*name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(data).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        cursor.into_inner()
+    }
+
+    #[test]
+    fn install_mods_accepts_valid_files_and_flat_archives_without_overwriting() -> Result<()> {
+        let f = Fixture::new();
+        let c = &f.config;
+        let downloads = f._temp.path().join("downloads");
+        fs::create_dir(&downloads)?;
+        let single = downloads.join("Example.ASI");
+        let payload = b"MZ example mod";
+        fs::write(&single, payload)?;
+        let result = install_mods(c, std::slice::from_ref(&single))?;
+        assert_eq!(result.installed, vec!["Example.ASI"]);
+        assert_eq!(result.folder, f.root.join("mods"));
+        assert_eq!(fs::read(f.root.join("mods/Example.ASI"))?, payload);
+        assert!(list(c).mods.iter().any(|m| m.name == "Example.ASI"));
+
+        let conflict_source = downloads.join("Example.asi");
+        fs::write(&conflict_source, b"MZ replacement")?;
+        assert!(install_mods(c, &[conflict_source]).is_err());
+        assert_eq!(fs::read(f.root.join("mods/Example.ASI"))?, payload);
+
+        let archive = downloads.join("pack.zip");
+        fs::write(
+            &archive,
+            zip_bytes(&[
+                ("ZipMod.dll", b"MZ zip mod"),
+                ("readme.txt", b"docs"),
+            ]),
+        )?;
+        let result = install_mods(c, &[archive])?;
+        assert_eq!(result.installed, vec!["ZipMod.dll"]);
+        assert_eq!(fs::read(f.root.join("mods/ZipMod.dll"))?, b"MZ zip mod");
+        assert!(!f.root.join("mods/readme.txt").exists());
+
+        for (name, dev) in [
+            ("notpe.dll", &b"plain text"[..]),
+            ("script.exe", b"MZ executable"),
+            ("note.txt", b"text"),
+            ("sdl3.dll", b"MZ runtime"),
+        ] {
+            let source = downloads.join(name);
+            fs::write(&source, dev)?;
+            assert!(install_mods(c, &[source]).is_err(), "{name} was accepted");
+        }
+        assert!(!f.root.join("mods/notpe.dll").exists());
+        assert!(!f.root.join("mods/sdl3.dll").exists());
+        assert!(install_mods(c, &[downloads.clone()]).is_err());
+        assert!(install_mods(c, &[]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn install_mods_rejects_unsafe_archives_duplicates_and_mixed_payloads() -> Result<()> {
+        let f = Fixture::new();
+        let c = &f.config;
+        let downloads = f._temp.path().join("downloads");
+        fs::create_dir(&downloads)?;
+        let cases: Vec<(&str, Vec<u8>, &str)> = vec![
+            (
+                "nested.zip",
+                zip_bytes(&[("folder/mod.dll", b"MZ nested")]),
+                "subfolders",
+            ),
+            (
+                "slip.zip",
+                zip_bytes(&[("../escape.dll", b"MZ escape")]),
+                "subfolders",
+            ),
+            (
+                "backslash.zip",
+                zip_bytes(&[("..\\escape.dll", b"MZ escape")]),
+                "subfolders",
+            ),
+            (
+                "badtype.zip",
+                zip_bytes(&[("readme.txt", b"docs")]),
+                "No .dll or .asi",
+            ),
+            (
+                "exe.zip",
+                zip_bytes(&[("tool.exe", b"MZ exe")]),
+                "executable",
+            ),
+            (
+                "lua.zip",
+                zip_bytes(&[("old.lua", b"print(1)")]),
+                ".luau",
+            ),
+            (
+                "mixed-script.zip",
+                zip_bytes(&[("one.dll", b"MZ one"), ("two.luau", b"print(1)")]),
+                "mixes",
+            ),
+            (
+                "dupe.zip",
+                zip_bytes(&[("same.dll", b"MZ one"), ("SAME.DLL", b"MZ two")]),
+                "more than once",
+            ),
+            (
+                "inner.zip",
+                zip_bytes(&[("other.zip", b"PK")]),
+                "another archive",
+            ),
+        ];
+        for (name, bytes, expected) in cases {
+            let path = downloads.join(name);
+            fs::write(&path, bytes)?;
+            let error = install_mods(c, &[path]).unwrap_err().to_string();
+            assert!(
+                error.to_lowercase().contains(&expected.to_lowercase()),
+                "{name}: {error}"
+            );
+        }
+        assert!(!f.root.join("mods").exists());
+        assert!(!f.root.join("escape.dll").exists());
+        assert!(!f.root.join("mods/escape.dll").exists());
+
+        let first = downloads.join("first.dll");
+        let second = downloads.join("second.dll");
+        fs::write(&first, b"MZ first")?;
+        fs::write(&second, b"MZ second")?;
+        install_mods(c, std::slice::from_ref(&first))?;
+        let duplicate = downloads.join("FIRST.DLL");
+        fs::write(&duplicate, b"MZ duplicate")?;
+        assert!(install_mods(c, &[duplicate]).is_err());
+        assert_eq!(fs::read(f.root.join("mods/first.dll"))?, b"MZ first");
+        fs::write(f.root.join("mods/second.dll.off"), b"parked")?;
+        let error = install_mods(c, &[second]).unwrap_err().to_string();
+        assert!(error.contains("already installed"), "{error}");
+        Ok(())
+    }
+
+    #[test]
+    fn install_mods_routes_luau_scripts_only_to_an_installed_vise() -> Result<()> {
+        let f = Fixture::new();
+        let c = &f.config;
+        let downloads = f._temp.path().join("downloads");
+        fs::create_dir(&downloads)?;
+        let script = downloads.join("startup.luau");
+        fs::write(&script, b"print('hello')")?;
+        let error = install_mods(c, std::slice::from_ref(&script)).unwrap_err().to_string();
+        assert!(error.contains("VISE is not installed"), "{error}");
+        assert!(!f.root.join("mods").exists());
+
+        f.install_vise();
+        let result = install_mods(c, std::slice::from_ref(&script))?;
+        assert_eq!(result.installed, vec!["startup.luau"]);
+        assert_eq!(result.folder, f.root.join("scripts"));
+        assert_eq!(fs::read(f.root.join("scripts/startup.luau"))?, b"print('hello')");
+        let state = list(c).vise.unwrap();
+        assert!(state.scripts.iter().any(|item| item.name == "startup.luau" && item.enabled));
+
+        let disabled = f.root.join("scripts/.disabled");
+        fs::create_dir(&disabled)?;
+        fs::write(disabled.join("startup.luau"), b"old")?;
+        assert!(install_mods(c, &[script.clone()]).is_err());
+
+        let archive = downloads.join("scripts.zip");
+        fs::write(&archive, zip_bytes(&[("other.luau", b"print(2)")]))?;
+        let result = install_mods(c, &[archive])?;
+        assert!(f.root.join("scripts/other.luau").is_file());
+        assert_eq!(result.installed, vec!["other.luau"]);
+        Ok(())
     }
 
     #[test]

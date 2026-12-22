@@ -81,6 +81,19 @@ export const settingCopy: Record<string, SettingCopy> = {
     description: 'Lower this if you run out of VRAM. Each step halves texture resolution.',
     impact: { VRAM: 3 },
   },
+  texture_sharpness: {
+    label: 'Texture sharpness',
+    description: 'Sharp keeps fine detail when upscaling. Choose Soft if metal grating or fabric shimmers. Off looks blurrier.',
+  },
+  anisotropic_filtering: {
+    label: '16x anisotropic filtering',
+    description: 'Keeps roads, floors and walls sharp when seen at a low angle. Off uses the game’s own, lower levels. After a change, the next start prepares some shaders again.',
+  },
+  full_reflections: {
+    label: 'Full-detail reflections',
+    description: 'Reflections in water and glass look sharper. Costs some FPS.',
+    impact: { GPU: 2 },
+  },
   draw_scale: {
     label: 'Draw distance',
     description:
@@ -123,11 +136,24 @@ export const settingCopy: Record<string, SettingCopy> = {
     label: 'Neural Rendering resolution',
     description: 'Lower values raise the frame rate, with softer lighting detail.',
   },
+  neural_rendering_passes: { label: 'Neural Rendering passes', impact: { GPU: 3, VRAM: 3 } },
+  neural_rendering_style: { label: 'Neural Rendering style' },
+  neural_rendering_strength: { label: 'Neural Rendering strength' },
+  neural_rendering_detail: { label: 'Neural Rendering detail' },
+  neural_rendering_local_tone: { label: 'Neural Rendering local tone' },
+  neural_rendering_skin_detail: { label: 'Neural Rendering skin detail' },
+  neural_rendering_auto_mask: { label: 'Neural Rendering auto mask' },
+  neural_rendering_preset: { label: 'Neural Rendering preset' },
   display_mode: { label: 'Display mode', description: 'Alt+Enter switches between them in game.' },
+  aspectRatio: { label: 'Aspect ratio' },
   resolution: { label: 'Resolution', impact: { GPU: 3, VRAM: 2 } },
   ultrawide: {
-    label: 'Ultrawide',
-    description: 'Fills 21:9 and wider displays instead of adding black bars.',
+    label: 'Ultrawide options (uw-options.ini)',
+    description: 'Native display size with FOV/HUD options from uw-options.ini. Applies with Resolution set to Auto.',
+  },
+  noLetterbox: {
+    label: 'Remove letterboxing',
+    description: 'Removes the black bars at the top and bottom of cutscenes and the idle camera.',
   },
   vsync: {
     label: 'VSync',
@@ -138,6 +164,11 @@ export const settingCopy: Record<string, SettingCopy> = {
     label: 'Frame rate limit',
     description: 'A steady lower limit feels smoother than an unstable higher frame rate. 120 adds CPU load.',
     impact: { CPU: 2 },
+  },
+  frame_pacing: {
+    label: 'Smooth frame pacing',
+    description: 'Keeps frames evenly spaced when the game runs below the frame rate limit. May add a little input delay.',
+    impact: { Latency: 1 },
   },
   gamma: { label: 'Gamma', description: 'Adjusts mid-tone brightness in SDR. Higher values look darker.' },
   hdr: { label: 'HDR', description: 'Turn on HDR in Windows display settings first.' },
@@ -153,6 +184,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   hdr_brightness: { label: 'Picture brightness', description: 'Overall picture brightness in HDR.' },
   perfOverlay: { label: 'Performance overlay' },
   panel_scale: { label: 'Performance overlay size' },
+  panel_key: { label: 'Performance overlay key' },
   perf_alerts: { label: 'Performance alerts' },
   hidePipelineBanner: {
     label: 'Shader progress bar',
@@ -248,6 +280,10 @@ export const settingCopy: Record<string, SettingCopy> = {
   uiScale: { label: 'Interface size' },
   theme: { label: 'Theme' },
   autoMinimize: { label: 'While playing', description: 'The launcher comes back when you quit the game.' },
+  boostMode: {
+    label: 'Play Boost',
+    description: 'Closes other apps and stops a few non-essential services before the game starts to free up memory. Stopped services restart when you quit the game. Stopping services needs administrator rights. Save your work in other apps first.',
+  },
   rememberWindowState: { label: 'Remember window size' },
   desktopShortcut: {
     label: 'Desktop shortcut',
@@ -255,7 +291,7 @@ export const settingCopy: Record<string, SettingCopy> = {
   },
   version: { label: 'Version', description: 'Check for updates, or install an earlier version.' },
   gameDir: { label: 'Game', description: 'The folder with game_scarlett_master.exe.' },
-  larpExe: { label: 'VODKA core' },
+  larpExe: { label: 'PULSE core' },
   dataDir: { label: 'Saves and settings' },
   cacheDir: { label: 'Shader cache', description: 'Compiled shaders. Keep it on a fast SSD.' },
   bindings: {
@@ -307,10 +343,10 @@ export const settingCopy: Record<string, SettingCopy> = {
     label: 'GPU crash diagnostics',
     description: 'Records extra detail for crash reports. Slightly lowers the frame rate.',
   },
-  cardBudget: { label: 'VRAM limit', description: 'How much VRAM the game may use.' },
+  cardBudget: { label: 'VRAM limit', description: 'VRAM budget cap in MB (minimum 512, e.g. 8192 for 8 GB). Leave blank for Default.' },
   streamBudget: {
     label: 'Texture streaming budget',
-    description: 'Limits memory for streamed textures. Auto gives the best quality.',
+    description: 'Caps texture streaming memory in MB (minimum 512, e.g. 4096 for 4 GB). Leave blank for best quality.',
   },
   keptMipsMb: { label: 'Texture cache', description: 'Extra VRAM reserved for textures.' },
   mipBias: {

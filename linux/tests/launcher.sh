@@ -4,11 +4,11 @@ set -euo pipefail
 scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
-package="$scratch/Vodka & Games"
+package="$scratch/Pulse & Games"
 game="$scratch/Title %1/game/game_scarlett_master.exe"
 mkdir -p "$package"/{linux,shader-replace} "$(dirname -- "$game")" "$scratch/bin" "$scratch/Proton"
 cp "$scripts"/{common,run,setup,build}.sh "$package/linux/"
-touch "$package/vodka.exe" "$game" "$scratch/Proton/proton"
+touch "$package/pulse.exe" "$game" "$scratch/Proton/proton"
 chmod +x "$scratch/Proton/proton"
 printf shader > "$package/shader-replace/0123456789abcdef.pixel.dxil"
 run=$package/linux/run.sh
@@ -49,7 +49,7 @@ STUB
 cp "$scratch/bin/umu-run" "$scratch/bin/wine"
 chmod +x "$scratch/bin/"*
 export HOME="$scratch/home" PATH="$scratch/bin:/usr/bin:/bin" RECORD="$scratch/args"
-export PROTONPATH="$scratch/Proton" VODKA_RUNNER=proton WINEPREFIX="$scratch/prefix"
+export PROTONPATH="$scratch/Proton" PULSE_RUNNER=proton WINEPREFIX="$scratch/prefix"
 export LARP_LINUX_DATA="$scratch/saves" LARP_LINUX_CACHE="$scratch/cache"
 export WINEDLLOVERRIDES='test=n' PRESSURE_VESSEL_FILESYSTEMS_RW='/existing'
 unset CARGO_TARGET_DIR WINE LARP_GAME_EXE LARP_LOG_FILE
@@ -65,8 +65,8 @@ reject() {
     grep -Fq -- "$expected" "$scratch/error" || { cat "$scratch/error" >&2; exit 1; }
 }
 
-reject 'selected runtime changed' env VODKA_EXPECTED_CORE="$scratch/other.exe" bash "$setup" --install-compiler
-reject 'Missing Microsoft shader compiler' env VODKA_EXPECTED_CORE="$package/vodka.exe" bash "$setup" --check
+reject 'selected runtime changed' env PULSE_EXPECTED_CORE="$scratch/other.exe" bash "$setup" --install-compiler
+reject 'Missing Microsoft shader compiler' env PULSE_EXPECTED_CORE="$package/pulse.exe" bash "$setup" --check
 [[ ! -e $RECORD.curl ]]
 compiler=$package/d3dcompiler_47.dll
 printf private > "$package/D3DCompiler_47.dll"
@@ -84,7 +84,7 @@ reject 'Compiler checksum mismatch' env DLL=bad bash "$setup" --install-compiler
 bash "$setup" --install-compiler
 bash "$setup" --install-compiler
 [[ $(cat "$compiler") == compiler && $(wc -l < "$RECORD.curl") == 3 ]]
-if compgen -G "$package/.vodka-compiler.*" >/dev/null; then exit 1; fi
+if compgen -G "$package/.pulse-compiler.*" >/dev/null; then exit 1; fi
 
 bash "$setup" --check
 steam=$HOME/.local/share/Steam
@@ -104,13 +104,13 @@ expect_proton() {
     fi
 }
 reject 'Install GE-Proton' env -u PROTONPATH bash "$run" --print-env --config
+install_fake_proton "$flatpak/steamapps/common/Proton - Experimental"
+expect_proton "$flatpak/steamapps/common/Proton - Experimental" warn
 install_fake_proton "$steam/compatibilitytools.d/GE-Proton-custom"
 expect_proton "$steam/compatibilitytools.d/GE-Proton-custom" warn
 install_fake_proton "$steam/compatibilitytools.d/GE-Proton11-9"
 install_fake_proton "$system/GE-Proton11-15"
 expect_proton "$system/GE-Proton11-15" warn
-install_fake_proton "$flatpak/steamapps/common/Proton - Experimental"
-expect_proton "$flatpak/steamapps/common/Proton - Experimental"
 install_fake_proton "$system/GE-Proton11-16"
 expect_proton "$system/GE-Proton11-16"
 install_fake_proton "$HOME/.steam/root/compatibilitytools.d/GE-Proton11-17"
@@ -152,7 +152,7 @@ printf shader > "$package/shader-replace/0123456789abcdef.pixel.dxil"
 
 bash "$run" --dry-run 'Title %1' -- --console series-s -- --execute 'literal $HOME'
 mapfile -d '' -t args < "$RECORD"
-[[ ${#args[@]} == 8 && ${args[0]} == "Z:${package//\//\\}\\vodka.exe" && ${args[1]} == run ]]
+[[ ${#args[@]} == 8 && ${args[0]} == "Z:${package//\//\\}\\pulse.exe" && ${args[1]} == run ]]
 [[ ${args[2]} == "Z:${game//\//\\}" && ${args[3]} == --console && ${args[4]} == series-s ]]
 [[ ${args[5]} == -- && ${args[6]} == --execute && ${args[7]} == "literal \$HOME" ]]
 grep -Fxq "$LARP_LINUX_DATA" "$RECORD.env"
@@ -171,7 +171,7 @@ check_prepare() {
     local bin_dir=$1 title_dir=$2 mode=$3
     local -a recorded
     mapfile -d '' -t recorded < "$RECORD"
-    [[ ${#recorded[@]} == 5 && ${recorded[0]} == "Z:${bin_dir//\//\\}\\vodka.exe" ]]
+    [[ ${#recorded[@]} == 5 && ${recorded[0]} == "Z:${bin_dir//\//\\}\\pulse.exe" ]]
     [[ ${recorded[1]} == prepare-shaders && ${recorded[2]} == "Z:${title_dir//\//\\}" ]]
     [[ ${recorded[3]} == --prepare-mode && ${recorded[4]} == "$mode" ]]
 }
@@ -201,7 +201,7 @@ grep -Fxq "LARP_LOG_FILE=$(< "$RECORD.log-path")" "$scratch/preview"
 ln -s "$scratch/other" "$LARP_LINUX_CACHE/last-run.log"
 bash "$run" --config 2> "$scratch/notice"
 grep -Fxq '' "$RECORD.log-path"
-grep -Fq 'Skipping non-regular VODKA log' "$scratch/notice"
+grep -Fq 'Skipping non-regular PULSE log' "$scratch/notice"
 unlink "$LARP_LINUX_CACHE/last-run.log"
 printf keep > "$LARP_LINUX_CACHE/last-run.log"
 LARP_LOG_FILE='' bash "$run" --config 2> "$scratch/notice"
@@ -243,12 +243,12 @@ reject 'Invalid game path' bash "$run" "$game"$'\n'
 reject 'newlines' env LARP_LINUX_DATA="$scratch/data"$'\r' bash "$setup"
 reject 'absolute Linux' env LARP_FSR_PATH=relative bash "$run" --print-env "$game"
 mapfile -d '' -t paths < <(bash "$setup" --print-layout)
-[[ ${paths[0]} == "$package/vodka.exe" && ${paths[1]} == "$package/shader-replace" ]]
+[[ ${paths[0]} == "$package/pulse.exe" && ${paths[1]} == "$package/shader-replace" ]]
 env -u LARP_LINUX_DATA -u LARP_LINUX_CACHE -u WINEPREFIX XDG_DATA_HOME=bad XDG_CACHE_HOME=bad \
     bash "$setup" --check > "$scratch/xdg"
-grep -Fxq "Saves: $HOME/.local/share/vodka/data" "$scratch/xdg"
-grep -Fxq "Cache: $HOME/.cache/vodka" "$scratch/xdg"
-[[ ! -e $HOME/.cache/vodka && ! -e $HOME/.local/share/vodka ]]
+grep -Fxq "Saves: $HOME/.local/share/pulse/data" "$scratch/xdg"
+grep -Fxq "Cache: $HOME/.cache/pulse" "$scratch/xdg"
+[[ ! -e $HOME/.cache/pulse && ! -e $HOME/.local/share/pulse ]]
 for mode in prepare-shaders translate; do
     LARP_GAME_DIR=/wrong bash "$run" "--$mode" "$scratch/Title %1" -- --pipelines
     mapfile -d '' -t args < "$RECORD"
@@ -270,13 +270,13 @@ reject 'outside the checkout' env LARP_LINUX_DATA="$scratch/checkout/saves" bash
 export CARGO_TARGET_DIR="$scratch/custom target"
 bin=$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release
 mkdir -p "$bin" "$package/target"
-mv "$package/vodka.exe" "$compiler" "$bin/"
+mv "$package/pulse.exe" "$compiler" "$bin/"
 mv "$package/shader-replace" "$package/target/"
 bash "$run" --config
 mapfile -d '' -t args < "$RECORD"
-[[ ${#args[@]} == 2 && ${args[0]} == "Z:${bin//\//\\}\\vodka.exe" && ${args[1]} == config ]]
+[[ ${#args[@]} == 2 && ${args[0]} == "Z:${bin//\//\\}\\pulse.exe" && ${args[1]} == config ]]
 
-export VODKA_RUNNER=wine
+export PULSE_RUNNER=wine
 reject 'initialized 64-bit' bash "$setup"
 mkdir -p "$WINEPREFIX"/{drive_c,dosdevices}
 ln -s / "$WINEPREFIX/dosdevices/z:"

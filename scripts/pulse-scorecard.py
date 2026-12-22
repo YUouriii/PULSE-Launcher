@@ -1,4 +1,4 @@
-"""Summarise PULSE / VODKA launcher.log runs into the performance scorecard.
+"""Summarise PULSE / PULSE launcher.log runs into the performance scorecard.
 
 Parses the per-frame reports the GPU layer already writes, so a change can be
 compared before and after on the same machine without a profiler attached:
@@ -276,7 +276,7 @@ def parse(paths: list[Path], split_gap: float) -> list[Session]:
                         if current is not None:
                             sessions.append(current)
                         current = start_session(f"{path.name}:{ts}", ts)
-                    elif current.fps and "vodka build version=" in line:
+                    elif current.fps and "pulse build version=" in line:
                         # A fresh title launch inside the gap window.
                         sessions.append(current)
                         current = start_session(f"{path.name}:{ts}", ts)
@@ -438,7 +438,7 @@ def parse_gpu_csv(path: Path) -> dict[str, Any]:
         for row in csv.DictReader(handle):
             for key, bucket in (
                 ("gpu_util_pct", gpu), ("vram_used_mb", vram),
-                ("vodka_ws_mb", ws), ("vodka_private_mb", private),
+                ("pulse_ws_mb", ws), ("pulse_private_mb", private),
             ):
                 value = _to_float(row.get(key, ""))
                 if value is not None and value >= 0:
@@ -447,8 +447,8 @@ def parse_gpu_csv(path: Path) -> dict[str, Any]:
         "samples": len(gpu),
         "gpu_util_pct": _dist(gpu),
         "vram_used_mb": _dist(vram),
-        "vodka_working_set_mb": _dist(ws),
-        "vodka_private_mb": _dist(private),
+        "pulse_working_set_mb": _dist(ws),
+        "pulse_private_mb": _dist(private),
     }
 
 
@@ -540,9 +540,9 @@ def main() -> None:
               f" p95={gpu['gpu_util_pct'].get('p95')}"
               f"  vram MB mean={gpu['vram_used_mb'].get('mean')}"
               f" max={gpu['vram_used_mb'].get('max')}"
-              f"  vodka ws MB mean={gpu['vodka_working_set_mb'].get('mean')}"
-              f" max={gpu['vodka_working_set_mb'].get('max')}"
-              f" private max={gpu['vodka_private_mb'].get('max')}")
+              f"  pulse ws MB mean={gpu['pulse_working_set_mb'].get('mean')}"
+              f" max={gpu['pulse_working_set_mb'].get('max')}"
+              f" private max={gpu['pulse_private_mb'].get('max')}")
 
 
 if __name__ == "__main__":

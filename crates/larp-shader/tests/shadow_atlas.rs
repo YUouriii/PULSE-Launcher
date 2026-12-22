@@ -96,7 +96,7 @@ fn translated_writers_keep_the_visibility_in_the_high_bits() {
 fn replacements_keep_the_visibility_in_the_high_bits() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
     if !dir.is_dir() {
-        // vodka-rdna keeps no replacement shader sources (they come from VODKA's release).
+        // upstream keeps no replacement shader sources (they come from PULSE's release).
         return;
     }
     for hash in [
@@ -133,7 +133,7 @@ fn replacements_keep_the_visibility_in_the_high_bits() {
 fn local_shadow_allocations_reuse_the_ballot_that_reserved_the_slots() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shaders/replace");
     if !dir.is_dir() {
-        return; // vodka-rdna uses the release pack.
+        return; // upstream uses the release pack.
     }
     // (predicate, ballot before the atomic, mask used for the prefix) for
     // the atlas allocation and then for the 12-byte denoiser records.

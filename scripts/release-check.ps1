@@ -128,7 +128,7 @@ def provenance(build, pkg):
 def translation(dist, manifest):
     # Compare the checked private shader-manifest output with the embedded table.
     # The shader-key subcommand verifies table checksums and the source digest.
-    exe = dist / "vodka-win64/vodka.exe"
+    exe = dist / "pulse-win64/pulse.exe"
     with tempfile.TemporaryDirectory() as temp:
         out = native([exe, "shader-key", "--diff", manifest.parent, "--require-equal"], cwd=temp)
     require(re.search(r"key manifest [0-9a-f]{16} profiles \S+ programs [1-9]\d*", out),
@@ -184,7 +184,7 @@ def cargo_suite(label, args, required, env, exact=False):
 
 def tests(dist, results):
     env = dict(os.environ)
-    env.pop("VODKA_SHADER_REPLACE_DIR", None)
+    env.pop("PULSE_SHADER_REPLACE_DIR", None)
     for name, marker in [("check.ps1", r"test result: ok\. [1-9]\d* passed;"),
                          ("tests/build-release.ps1", r"Release packaging checks passed\."),
                          ("tests/get-runtimes.ps1", r"get-runtimes tests passed\.")]:
@@ -198,7 +198,7 @@ def tests(dist, results):
         ("shader_cache", ["-p", "larp-gpu", "--lib"], CACHE, True)]:
         suite_env = env
         if name == "v072_cache_compat":
-            suite_env = dict(env, VODKA_SHADER_REPLACE_DIR=str(dist / "vodka-win64/shader-replace"))
+            suite_env = dict(env, PULSE_SHADER_REPLACE_DIR=str(dist / "pulse-win64/shader-replace"))
         results.append(cargo_suite(name, target, wanted, suite_env, exact))
 
 def prologue(path, pkg, checks):
@@ -272,7 +272,7 @@ def release(dist, evidence, output, profile=None):
                 require(proof.sha(source(key)) == proof.sha(proof.local(dist, name)), "stale " + key)
             require(inspect_package(dist / ZIP, pkg["revision"], pkg["version"], True) == pkg, "stale package")
             for name in ("README.md", "CHANGELOG.md", "LICENSE"):
-                require(proof.sha(dist / "vodka-win64" / name) == proof.sha(REPO / name), "stale copy " + name)
+                require(proof.sha(dist / "pulse-win64" / name) == proof.sha(REPO / name), "stale copy " + name)
         verify_dist()
         installer(dist, pkg)
         checks.append(proof.check(step, "release"))

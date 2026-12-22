@@ -3,7 +3,7 @@ pub(crate) mod instance;
 pub(crate) mod shortcut;
 mod desktop;
 #[cfg(not(test))]
-pub(crate) use desktop::check_desktop;
+pub(crate) use desktop::{check_desktop, prefer_software_webview};
 pub(crate) use desktop::{open, startup_error};
 pub(crate) mod checks;
 mod bus;
@@ -48,7 +48,7 @@ pub(crate) fn host_facts(
     mut f: super::Capabilities,
 ) -> super::Capabilities {
     f.update_mode = "manual";
-    f.archive = "vodka-linux-x86_64.tar.gz";
+    f.archive = "pulse-linux-x86_64.tar.gz";
     f.profile = false;
     f.agility = false;
     f.actions = vec![

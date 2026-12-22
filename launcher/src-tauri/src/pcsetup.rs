@@ -30,11 +30,11 @@ include!(concat!(env!("OUT_DIR"), "/shipped_shaders.rs"));
 
 pub(crate) const SHADOW_OD: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 
-// The published v0.7.7 pack (updated water replacement shaders, unchanged in v0.7.8).
+// The v0.9.0 shader pack (wide lighting tiles PR #3916 + guarded ray-query replacements).
 // Pin one digest over the sorted release manifest (name, NUL, binary SHA-256), including
 // the guarded variant. Regenerate with bundled_shader_fingerprint when shipping changed
 // replacements. Launcher-only builds never read Cargo's DXC outputs.
-const SHADER_PACK_SHA256: &str = "a7bf83d78e3401f0bcdf73e1e8495a4c6999fb7a11979f65966ebb2c4fde5b22";
+const SHADER_PACK_SHA256: &str = "ec82d0b373af297fc738c0ff19689ec645d0e9acffcf9a2801c4f0fb224b8855";
 
 fn shader_fingerprint(dir: &Path, names: &[&str]) -> Result<String> {
     shader_fingerprint_with(dir, names, |_| None)
@@ -134,11 +134,11 @@ pub(crate) struct CoreMismatch {
 }
 
 pub(crate) fn core_mismatch(selected: &Path) -> Option<CoreMismatch> {
-    if !cfg!(windows) || env!("VODKA_BUILD_ID") == "dev" {
+    if !cfg!(windows) || env!("PULSE_BUILD_ID") == "dev" {
         return None;
     }
     let launcher = std::env::current_exe().ok()?;
-    compare_cores(selected, &launcher.with_file_name("vodka.exe"), env!("VODKA_BUILD_ID"))
+    compare_cores(selected, &launcher.with_file_name("pulse.exe"), env!("PULSE_BUILD_ID"))
 }
 
 fn compare_cores(selected: &Path, sibling: &Path, launcher_build: &'static str) -> Option<CoreMismatch> {
@@ -163,7 +163,11 @@ fn compare_cores(selected: &Path, sibling: &Path, launcher_build: &'static str) 
 
 /// Runtimes whose release is known, to name them when they are selected
 /// with a newer launcher. v0.6.0 rejects the four newer declaration types.
-const KNOWN_OLD_RUNTIMES: &[(&str, &str)] = &[("88d765f72692-20261211220843", "v0.6.0")];
+const KNOWN_OLD_RUNTIMES: &[(&str, &str)] = &[
+    ("88d765f72692-20261211220843", "v0.6.0"),
+    ("7fc1ea06e380-20261219040349", "v0.8.0"),
+    ("da4549a76632-20261219050901", "v0.8.1"),
+];
 
 /// Whether the selected runtime comes from the same build as this launcher,
 /// which embeds the declarations it may restore.
@@ -183,15 +187,15 @@ impl SelectedRuntime {
     }
 
     fn selected(config: &Config) -> Self {
-        Self::of(crate::updater::installed_build_id(&config.paths.larp_exe), env!("VODKA_BUILD_ID"))
+        Self::of(crate::updater::installed_build_id(&config.paths.larp_exe), env!("PULSE_BUILD_ID"))
     }
 
     fn describe(&self) -> String {
         match self {
-            Self::Paired => format!("build {}", env!("VODKA_BUILD_ID")),
+            Self::Paired => format!("build {}", env!("PULSE_BUILD_ID")),
             Self::Unpaired(None) => "a runtime without a readable build ID".to_owned(),
             Self::Unpaired(Some(id)) => match KNOWN_OLD_RUNTIMES.iter().find(|(known, _)| known == id) {
-                Some((_, version)) => format!("VODKA {version} (build {id})"),
+                Some((_, version)) => format!("PULSE {version} (build {id})"),
                 None => format!("build {id}"),
             },
         }
@@ -217,10 +221,10 @@ impl SidecarRepair {
         match self {
             Self::Nothing | Self::Restored(_) => None,
             Self::OtherRuntime(runtime) => Some(format!(
-                ". Missing declarations were not restored because the selected vodka.exe is {} and this launcher is build {}. \
-                 Select vodka.exe and shader-replace from the same release as this launcher.",
+                ". Missing declarations were not restored because the selected pulse.exe is {} and this launcher is build {}. \
+                 Select pulse.exe and shader-replace from the same release as this launcher.",
                 runtime.describe(),
-                env!("VODKA_BUILD_ID"),
+                env!("PULSE_BUILD_ID"),
             )),
             Self::OtherPack => Some(
                 ". Missing declarations were not restored because the shader-replace folder does not match this \
@@ -326,16 +330,82 @@ pub(crate) fn repair_bundled_promoted_sidecars(config: &Config, root: &Path) {
     }
 }
 
+// The launcher knows the release pack exactly. A different stamp is a
+// confirmed mismatch, while a custom build may already support wide tiles.
+fn shader_pack_issue(
+    fingerprint: Result<String>,
+    launcher_build: &str,
+    runtime: impl FnOnce() -> Option<SelectedRuntime>,
+) -> Option<Check> {
+    let issue = match fingerprint {
+        Ok(hash) if hash == SHADER_PACK_SHA256 => {
+            if launcher_build == "dev" {
+                return None;
+            }
+            let runtime = runtime()?;
+            let pack = format!("shader-replace matches launcher build {launcher_build} (9-bit wide-tile format).");
+            let (status, detail) = match runtime {
+                SelectedRuntime::Paired => return None,
+                SelectedRuntime::Unpaired(Some(_)) => (Status::Bad, format!(
+                    "{pack} The selected pulse.exe is {}. Mixing tile formats across releases causes horizontal \
+                     shadow striping and broken lighting. Select pulse.exe and shader-replace from the same release.",
+                    runtime.describe()
+                )),
+                SelectedRuntime::Unpaired(None) => (Status::Warn, format!(
+                    "{pack} The selected pulse.exe has no matching release stamp (custom/dev build). \
+                     A core based on v0.8.1 or older causes horizontal shadow striping with this pack. \
+                     If shadows or lighting look wrong, restore the official pulse.exe from this release."
+                )),
+            };
+            return Some(Check::new("shaders", "Shader replacements", status, detail));
+        }
+        Ok(_) => "One or more files differ from the bundled shader pack.".to_owned(),
+        Err(error) => format!("Cannot verify the bundled shader pack ({error})."),
+    };
+    Some(Check::new("shaders", "Shader replacements", Status::Bad, format!(
+        "{issue} Restore the entire shader-replace folder from the matching release."
+    )))
+}
+
+fn bundled_shader_issue(config: &Config, dir: &Path, launcher_build: &str) -> Option<Check> {
+    shader_pack_issue(bundled_fingerprint(dir), launcher_build, || {
+        // Like core_mismatch, leave wrapped installation validation to the
+        // platform. A missing selection belongs to the core path check.
+        let exe = &config.paths.larp_exe;
+        if crate::platform::WRAPPED || !exe.is_file() {
+            return None;
+        }
+        Some(SelectedRuntime::of(crate::updater::installed_build_id(exe), launcher_build))
+    })
+}
+
+/// Read-only preflight for Play and Prepare Shaders. Health also checks
+/// integrity on dev launchers, but never pairs them by release stamp.
+pub(crate) fn shader_pack_warning(config: &Config, root: &Path, launcher_build: &str) -> Option<String> {
+    let dir = root.join("shader-replace");
+    if launcher_build == "dev"
+        || (!config.paths.shader_replace.as_os_str().is_empty() && config.paths.shader_replace != dir)
+        || !dir.is_dir()
+        || dir.join(".pulse-build").exists()
+    {
+        return None;
+    }
+    bundled_shader_issue(config, &dir, launcher_build).map(|issue| issue.detail)
+}
+
 // Keep the existing foreign-file cleanup separate. Damaged shipped files
 // need to be restored, never offered to the user as safe to delete.
 pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
-    if !config.paths.shader_replace.as_os_str().is_empty() {
+    let dir = root.join("shader-replace");
+    let launcher_build = env!("PULSE_BUILD_ID");
+    if !config.paths.shader_replace.as_os_str().is_empty()
+        && (launcher_build == "dev" || config.paths.shader_replace != dir)
+    {
         return shaders::check_shader_replace(config, root);
     }
-    let dir = root.join("shader-replace");
     let repair = restore_promoted_sidecars(config, &dir);
     let mut check = shaders::check_shader_replace(config, root);
-    if !dir.is_dir() || check.fix.is_some() || dir.join(".vodka-build").is_dir() {
+    if !dir.is_dir() || check.fix.is_some() || dir.join(".pulse-build").exists() {
         return check;
     }
     if check.status != Status::Ok {
@@ -350,22 +420,15 @@ pub(crate) fn check_shader_replace(config: &Config, root: &Path) -> Check {
         }
         return check;
     }
-    let issue = match bundled_fingerprint(&dir) {
-        Ok(hash) if hash == SHADER_PACK_SHA256 => {
-            if let Some(retired) = SHIPPED_SHADERS.iter().find(|name| {
-                RELEASE_SHADERS.binary_search(name).is_err() && dir.join(name).is_file()
-            }) {
-                check.status = Status::Warn;
-                check.detail = format!("Retired shader file {retired} found. Restore shader-replace from the matching release.");
-            }
-            return check;
-        }
-        Ok(_) => "One or more files differ from the bundled shader pack.".to_owned(),
-        Err(error) => format!("Cannot verify the bundled shader pack ({error})."),
-    };
-    check.status = Status::Bad;
-    check.fix = None;
-    check.detail = format!("{issue} Restore the entire shader-replace folder from the matching release.");
+    if let Some(issue) = bundled_shader_issue(config, &dir, launcher_build) {
+        return issue;
+    }
+    if let Some(retired) = SHIPPED_SHADERS.iter().find(|name| {
+        RELEASE_SHADERS.binary_search(name).is_err() && dir.join(name).is_file()
+    }) {
+        check.status = Status::Warn;
+        check.detail = format!("Retired shader file {retired} found. Restore shader-replace from the matching release.");
+    }
     check
 }
 
@@ -394,7 +457,7 @@ pub struct Check {
     /// Label of a button that opens a preview of an exact, reversible change
     /// (never part of a bulk fix). `admin` and `reboot` describe it too.
     pub review: Option<&'static str>,
-    /// VODKA's earlier change is still in place and can be undone here,
+    /// PULSE's earlier change is still in place and can be undone here,
     /// even when the row is OK.
     pub restore: bool,
     /// A change is configured and waits for a restart of Windows.
@@ -613,7 +676,7 @@ mod tests {
     fn setup_runner_rejects_invalid_checks_and_fixes() {
         let temp = tempfile::tempdir().unwrap();
         let title = temp.path().join(crate::config::GAME_EXE);
-        let launcher = temp.path().join("VODKA-Launcher.exe");
+        let launcher = temp.path().join("PULSE-Launcher.exe");
         let missing = temp.path().join("missing.exe");
         fs::write(&title, b"fixture").unwrap();
         fs::write(&launcher, b"fixture").unwrap();
@@ -892,7 +955,7 @@ mod shared_tests {
         let skipped = repair(&dir, &expected, old.clone());
         assert_eq!(skipped, SidecarRepair::OtherRuntime(old));
         let note = skipped.note().unwrap();
-        assert!(note.contains("VODKA v0.6.0") && note.contains(OLD_RUNTIME), "{note}");
+        assert!(note.contains("PULSE v0.6.0") && note.contains(OLD_RUNTIME), "{note}");
         assert_eq!(listing(&dir), before);
 
         // Even a launcher paired with its runtime never writes into it.
@@ -972,7 +1035,7 @@ mod shared_tests {
         remove_sidecars(&bundled);
         let before = listing(&bundled);
         config.paths.shader_replace.clear();
-        config.paths.larp_exe = temp.path().join("vodka.exe");
+        config.paths.larp_exe = temp.path().join("pulse.exe");
         repair_bundled_promoted_sidecars(&config, temp.path());
         assert_eq!(listing(&bundled), before);
         let check = check_shader_replace(&config, temp.path());
@@ -991,9 +1054,9 @@ mod shared_tests {
         const CURRENT: &str = "926b76cb0a93-20261215054955";
         let temp = tempfile::tempdir().unwrap();
         let selected = temp.path().join("custom.exe");
-        let sibling = temp.path().join("vodka.exe");
+        let sibling = temp.path().join("pulse.exe");
         let stamp = |file: &Path, id: &str| {
-            fs::write(file, format!("MZ\0VODKA-BUILD-ID:{id};")).unwrap();
+            fs::write(file, format!("MZ\0PULSE-BUILD-ID:{id};")).unwrap();
         };
         let check = || compare_cores(&selected, &sibling, CURRENT);
         assert!(check().is_none());
@@ -1005,7 +1068,7 @@ mod shared_tests {
         assert!(check().unwrap().bundled.is_none());
         stamp(&sibling, OLD_RUNTIME);
         assert!(check().unwrap().bundled.is_none());
-        assert!(compare_cores(&sibling, &temp.path().join("./vodka.exe"), CURRENT).unwrap().bundled.is_none());
+        assert!(compare_cores(&sibling, &temp.path().join("./pulse.exe"), CURRENT).unwrap().bundled.is_none());
         stamp(&sibling, CURRENT);
         let offer = check().unwrap();
         assert_eq!(offer.selected, selected);
@@ -1023,12 +1086,12 @@ mod shared_tests {
         let temp = tempfile::tempdir().unwrap();
         let mut config = Config::default();
         config.paths.larp_exe = temp.path().join("selected.exe");
-        fs::write(&config.paths.larp_exe, format!("MZ\0VODKA-BUILD-ID:{OLD_RUNTIME};")).unwrap();
+        fs::write(&config.paths.larp_exe, format!("MZ\0PULSE-BUILD-ID:{OLD_RUNTIME};")).unwrap();
         assert_eq!(SelectedRuntime::selected(&config), SelectedRuntime::Unpaired(Some(OLD_RUNTIME.to_owned())));
         assert_eq!(SelectedRuntime::of(None, launcher), SelectedRuntime::Unpaired(None));
         let old = SelectedRuntime::of(Some(OLD_RUNTIME.to_owned()), launcher);
         assert_eq!(old, SelectedRuntime::Unpaired(Some(OLD_RUNTIME.to_owned())));
-        assert_eq!(old.describe(), format!("VODKA v0.6.0 (build {OLD_RUNTIME})"));
+        assert_eq!(old.describe(), format!("PULSE v0.6.0 (build {OLD_RUNTIME})"));
         let other = SelectedRuntime::of(Some("0123456789ab-20260101000000".to_owned()), launcher);
         assert_eq!(other.describe(), "build 0123456789ab-20260101000000");
     }
@@ -1108,6 +1171,47 @@ mod shared_tests {
     }
 
     #[test]
+    fn wide_tile_pack_requires_matching_release_and_warns_on_custom_cores() {
+        let launcher = "123456789abc-20261220123456";
+        let check = |runtime| shader_pack_issue(Ok(SHADER_PACK_SHA256.to_owned()), launcher, || runtime);
+        assert!(check(Some(SelectedRuntime::Paired)).is_none());
+        assert!(check(None).is_none());
+        for (id, version) in [
+            ("7fc1ea06e380-20261219040349", "v0.8.0"),
+            ("da4549a76632-20261219050901", "v0.8.1"),
+            ("abcdef123456-20261214000000", "build"),
+        ] {
+            let issue = check(Some(SelectedRuntime::of(Some(id.to_owned()), launcher))).unwrap();
+            assert_eq!(issue.status, Status::Bad);
+            assert!(issue.fix.is_none());
+            for term in [launcher, version, id, "9-bit", "horizontal shadow striping", "same release"] {
+                assert!(issue.detail.contains(term), "{}", issue.detail);
+            }
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("pulse.exe");
+        for bytes in ["MZ", "MZ\0PULSE-BUILD-ID:dev;"] {
+            fs::write(&exe, bytes).unwrap();
+            let runtime = SelectedRuntime::of(crate::updater::installed_build_id(&exe), launcher);
+            let issue = check(Some(runtime)).unwrap();
+            assert_eq!(issue.status, Status::Warn);
+            assert!(issue.fix.is_none());
+            for term in [launcher, "custom/dev", "v0.8.1 or older", "horizontal shadow striping", "official pulse.exe"] {
+                assert!(issue.detail.contains(term), "{}", issue.detail);
+            }
+        }
+    }
+
+    #[test]
+    fn dev_launchers_and_mismatched_packs_skip_the_runtime_scan() {
+        let unasked = || panic!("must not scan the runtime");
+        assert!(shader_pack_issue(Ok(SHADER_PACK_SHA256.to_owned()), "dev", unasked).is_none());
+        let issue = shader_pack_issue(Ok("other".to_owned()), "release", unasked).unwrap();
+        assert_eq!(issue.status, Status::Bad);
+        assert!(issue.fix.is_none() && issue.detail.contains("differ"));
+    }
+
+    #[test]
     fn bundled_integrity_errors_never_offer_cleanup_or_restrict_custom_packs() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("shader-replace");
@@ -1125,7 +1229,13 @@ mod shared_tests {
         fs::remove_file(dir.join("2dc364df5d3278b8.compute.dxil")).unwrap();
         let check = check_shader_replace(&config, temp.path());
         assert!(check.detail.contains("Orphaned") && check.fix.is_none());
-        config.paths.shader_replace = dir;
+        config.paths.shader_replace = dir.clone();
+        // Naming the bundled directory explicitly must not bypass a release
+        // check. A genuinely separate override still belongs to the user.
+        let status = if env!("PULSE_BUILD_ID") == "dev" { Status::Ok } else { Status::Bad };
+        assert_eq!(check_shader_replace(&config, temp.path()).status, status);
+        config.paths.shader_replace = temp.path().join("custom");
+        fs::rename(dir, &config.paths.shader_replace).unwrap();
         assert_eq!(check_shader_replace(&config, temp.path()).status, Status::Ok);
     }
 

@@ -12,6 +12,7 @@ import { views } from '../../views'
 import { persistBindings, refreshBindings } from '../keybinds'
 import { bindingDefaults, bindingChanged, resetBinding } from './bindings'
 import { settingsSections, type Section } from './sections'
+import { esc } from '../../ui'
 
 export function changedSettings(sections: Section[]): Set<string> {
   const changed = new Set<string>()
@@ -23,7 +24,7 @@ export function changedSettings(sections: Section[]): Set<string> {
         const id = key.slice(7) as Pin
         if (state.config.linux.pins[id] !== state.boot.platform.defaultPins?.[id]) changed.add(key)
       } else if (key === 'theme') {
-        if (detectActivePreset(state.config.theme) !== 'ember' || hasCustomTokenOverrides(state.config.theme)) changed.add(key)
+        if (detectActivePreset(state.config.theme) !== 'obsidian' || hasCustomTokenOverrides(state.config.theme)) changed.add(key)
       } else if (key === 'language') {
         if (state.config.language !== 'auto') changed.add(key)
       } else if (key === 'uiScale') {
@@ -46,7 +47,7 @@ type ResetHooks = {
   changePath: (key: 'bindings' | 'shaderReplace', value: string) => Promise<boolean>
 }
 
-function confirmSection(label: string): Promise<boolean> {
+function confirmSection(label: string, action = t('Reset section')): Promise<boolean> {
   const dialog = document.createElement('dialog')
   dialog.className = 'version-picker reset-section-dialog'
   dialog.setAttribute('aria-labelledby', 'reset-heading')
@@ -54,7 +55,7 @@ function confirmSection(label: string): Promise<boolean> {
     <h2 id="reset-heading">${tx('Reset {0} to defaults?', t(label))}</h2>
     <div class="version-actions">
       <button type="submit" value="cancel" class="btn" autofocus>${tx('Cancel')}</button>
-      <button type="submit" value="reset" class="btn primary">${tx('Reset section')}</button>
+      <button type="submit" value="reset" class="btn primary">${esc(action)}</button>
     </div>
   </form>`
   document.body.append(dialog)
@@ -89,16 +90,29 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
     views.drawSettingsTabContent()
     return
   }
+  await resetKeys(section.keys, section.label, hooks)
+}
+
+/** Reset only the settings of one visible section group, such as Display → Screen. */
+export async function resetSettingGroup(keys: string[], label: string, hooks: ResetHooks): Promise<void> {
+  if (state.search.trim() || state.changedOnly) return
+  if (!keys.length || !await confirmSection(label, t('Reset to default'))) return
+  if (state.updateInstalling || state.tab !== 'Settings') return
+  await resetKeys(keys, label, hooks)
+}
+
+async function resetKeys(selected: string[], label: string, hooks: ResetHooks): Promise<void> {
+  const sections = settingsSections(state.definitions.values(), state.config?.linux ? pinKeys : [])
   const changed = changedSettings(sections)
-  const keys = section.keys.filter(key => changed.has(key) && !key.startsWith('runner-'))
-  const overrides = section.keys.filter(key => changed.has(key) && key.startsWith('runner-'))
+  const keys = selected.filter(key => changed.has(key) && !key.startsWith('runner-'))
+  const overrides = selected.filter(key => changed.has(key) && key.startsWith('runner-'))
   if (overrides.length) await resetOverrides(overrides)
   let launchChanged = false
   let bindingsChanged = false
-  if (section.id === 'graphics') {
+  if (state.settingsTab === 'graphics' || selected.includes('console')) {
     clearTrimUndo(true)
     // Restore curated Pro overrides before clearing the Graphics section.
-    if (activeConsoleProfile() === 'ps5-pro') {
+    if (selected.includes('console') && activeConsoleProfile() === 'ps5-pro') {
       const { settings } = consoleProfileEdit(state.boot.defaultLaunch.console)
       for (const [key, value] of Object.entries(settings)) {
         if (value === 'default') delete state.values[key]
@@ -108,7 +122,7 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
     }
   }
   for (const key of keys) {
-    if (section.id === 'controls' && state.bindingsState && Object.hasOwn(bindingDefaults, key)) {
+    if (state.settingsTab === 'controls' && state.bindingsState && Object.hasOwn(bindingDefaults, key)) {
       resetBinding(state.bindingsState, key)
       bindingsChanged = true
     } else if (Object.hasOwn(state.boot.defaultLaunch, key)) {
@@ -119,10 +133,10 @@ export async function resetActiveSettingsTab(hooks: ResetHooks): Promise<void> {
       state.pendingSettingWrites[key] = 'default'
     }
   }
-  const label = t('{0} reset', t(section.label))
-  const writes: Promise<void>[] = [flushSettingWrites(label)]
-  if (launchChanged) writes.push(saveConfig(label))
-  if (bindingsChanged) writes.push(persistBindings(label))
+  const writeLabel = t('{0} reset', t(label))
+  const writes: Promise<void>[] = [flushSettingWrites(writeLabel)]
+  if (launchChanged) writes.push(saveConfig(writeLabel))
+  if (bindingsChanged) writes.push(persistBindings(writeLabel))
   views.drawSettingsTabContent()
   await Promise.all(writes)
   for (const key of keys) {
@@ -146,7 +160,7 @@ export async function resetSetting(key: string, hooks: ResetHooks): Promise<void
     await applyUiScale()
     flashSaved(t('Saved'))
   } else if (key === 'theme') {
-    state.config.theme = buildThemeForPreset('ember')
+    state.config.theme = buildThemeForPreset('obsidian')
     applyThemeToDocument(state.config.theme)
     views.renderPane()
     await saveConfig(t('Color Theme'))

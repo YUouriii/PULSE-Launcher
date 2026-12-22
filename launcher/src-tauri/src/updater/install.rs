@@ -5,14 +5,14 @@ use super::*;
 pub(super) struct Package {
     entries: Vec<(PathBuf, Vec<u8>)>,
     launcher: Option<Vec<u8>>,
-    vodka: bool,
+    has_core: bool,
 }
 
-pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Package> {
+pub(super) fn unpack<R: Read + Seek>(archive_file: R, rollback: Option<&str>) -> Result<Package> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut launcher_bytes: Option<Vec<u8>> = None;
-    let mut installed_vodka_exe = false;
+    let mut installed_core_exe = false;
 
     let mut paths = std::collections::HashSet::new();
     let mut remaining = MAX_RELEASE_ZIP;
@@ -46,51 +46,76 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
             rel.display()
         );
         remaining -= bytes.len() as u64;
-        if rel == Path::new("vodka.exe")
-            || rel == Path::new("larp.exe")
-            || rel == Path::new("vodka-launcher.exe")
-        {
+        let name = rel.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let is_core = name.eq_ignore_ascii_case(super::CORE_EXE_NAME)
+            || name.eq_ignore_ascii_case(super::LEGACY_CORE_EXE_NAME)
+            || name.eq_ignore_ascii_case(super::LEGACY_VODKA_CORE_EXE_NAME);
+        let is_launcher = name.eq_ignore_ascii_case(super::LAUNCHER_EXE_NAME)
+            || name.eq_ignore_ascii_case(super::LEGACY_LAUNCHER_EXE_NAME);
+        if is_core || is_launcher {
             ensure!(
                 !bytes.is_empty(),
                 "Empty executable in update: {}",
                 rel.display()
             );
         }
-        if rel == Path::new("vodka-launcher.exe") {
+        if is_launcher {
+            ensure!(launcher_bytes.is_none(), "Duplicate launcher executable in update archive");
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
-                installed_vodka_exe = true;
+            if name.eq_ignore_ascii_case(super::CORE_EXE_NAME) {
+                installed_core_exe = true;
             }
             entries.push((rel, bytes));
         }
     }
 
+    let has_legacy_core = entries
+        .iter()
+        .any(|(path, _)| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| {
+                    n.eq_ignore_ascii_case(super::LEGACY_CORE_EXE_NAME)
+                        || n.eq_ignore_ascii_case(super::LEGACY_VODKA_CORE_EXE_NAME)
+                })
+        });
+    let has_vodka_core = entries
+        .iter()
+        .any(|(path, _)| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(super::LEGACY_VODKA_CORE_EXE_NAME))
+        });
     ensure!(
-        installed_vodka_exe
-            || entries
-                .iter()
-                .any(|(path, _)| path == Path::new("larp.exe")),
-        "Downloaded release archive is missing the core executable"
+        installed_core_exe || has_legacy_core,
+        "Downloaded release archive is missing the core executable ({})",
+        super::CORE_EXE_NAME
     );
+    // Modern paired releases (pulse.exe core) must include a launcher exe.
+    // Legacy larp-only archives are accepted for backward compatibility.
     ensure!(
-        !installed_vodka_exe || launcher_bytes.is_some(),
-        "Downloaded VODKA release is missing vodka-launcher.exe"
+        launcher_bytes.is_some() || (!installed_core_exe && has_legacy_core),
+        "Downloaded release archive is missing the launcher executable ({}/{})",
+        super::LAUNCHER_EXE_NAME,
+        super::LEGACY_LAUNCHER_EXE_NAME
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
+    // Replace core exe first so if an external game process holds a lock we abort cleanly
     // before touching shader-replace/ or the launcher executable.
-    let core = if installed_vodka_exe {
-        "vodka.exe"
+    let core = if installed_core_exe {
+        super::CORE_EXE_NAME
+    } else if has_vodka_core {
+        super::LEGACY_VODKA_CORE_EXE_NAME
     } else {
-        "larp.exe"
+        super::LEGACY_CORE_EXE_NAME
     };
-    entries.sort_by_key(|(rel, _)| rel != Path::new(core));
+    entries.sort_by_key(|(rel, _)| rel.file_name().and_then(|n| n.to_str()) != Some(core));
 
     if let Some(tag) = rollback {
         ensure!(
-            installed_vodka_exe && !paths.contains("larp.exe"),
-            "This release predates paired VODKA builds"
+            installed_core_exe && !has_legacy_core,
+            "This release predates paired PULSE builds"
         );
         let launcher = launcher_bytes
             .as_deref()
@@ -100,7 +125,7 @@ pub(super) fn unpack(archive_file: File, rollback: Option<&str>) -> Result<Packa
     Ok(Package {
         entries,
         launcher: launcher_bytes,
-        vodka: installed_vodka_exe,
+        has_core: installed_core_exe,
     })
 }
 
@@ -165,7 +190,7 @@ impl Change<'_> {
         // overwritten or removed. Only discard bytes this update installed.
         let parent = self.dest.parent().context("Missing update directory")?;
         let holding = tempfile::Builder::new()
-            .prefix(".vodka-undo-")
+            .prefix(".pulse-undo-")
             .tempdir_in(parent)?;
         let path = holding.path().join("installed");
         move_to_vacant(&self.dest, &path)?;
@@ -250,7 +275,7 @@ fn retain_launcher(original: &Path, backups: &Path) -> Result<PathBuf> {
     } else {
         Some(
             tempfile::Builder::new()
-                .prefix(".vodka-restore-")
+                .prefix(".pulse-restore-")
                 .tempdir_in(parent)?,
         )
     };
@@ -297,7 +322,7 @@ impl<'a> Journal<'a> {
             let path = append_suffix(dest, ".old");
             ensure!(
                 metadata(&path)?.is_none(),
-                "A launcher backup already exists at {}. Close all VODKA windows, wait for the old launcher to exit, then reopen VODKA and retry.",
+                "A launcher backup already exists at {}. Close all PULSE windows, wait for the old launcher to exit, then reopen PULSE and retry.",
                 path.display()
             );
             path
@@ -328,6 +353,17 @@ impl<'a> Journal<'a> {
 
     fn retire(&mut self, dest: &Path) -> Result<()> {
         if let Some(original) = self.save(dest, false)? {
+            self.changed.push(Change {
+                dest: dest.to_owned(),
+                original: Some(original),
+                published: None,
+            });
+        }
+        Ok(())
+    }
+
+    fn retire_running(&mut self, dest: &Path) -> Result<()> {
+        if let Some(original) = self.save(dest, true)? {
             self.changed.push(Change {
                 dest: dest.to_owned(),
                 original: Some(original),
@@ -406,19 +442,19 @@ impl<'a> Journal<'a> {
     }
 }
 
-// Older packages always install vodka.exe. With a custom runner name they
+// Older packages always install pulse.exe. With a custom runner name they
 // would leave the configured runtime unchanged and downgrade only the launcher.
 // Read the saved path without Config::load, which may migrate and rewrite it.
 pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Result<PathBuf> {
     let core = if selected.as_os_str().is_empty() {
-        current.with_file_name("vodka.exe")
+        current.with_file_name("pulse.exe")
     } else {
         selected.to_owned()
     };
     ensure!(
         core.file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("vodka.exe")),
-        "Select the VODKA executable (vodka.exe)"
+            .is_some_and(|n| n.eq_ignore_ascii_case("pulse.exe")),
+        "Select the PULSE executable (pulse.exe)"
     );
     crate::config::validate_path("larpExe", &core)?;
     let file = base.join("launcher-config.json");
@@ -428,7 +464,7 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
         // to first-run paths, potentially selecting the wrong game saves.
         ensure!(
             !bytes.starts_with(b"\xef\xbb\xbf"),
-            "Older launchers cannot read this configuration. Change and save a launcher setting, reopen VODKA, then retry the rollback."
+            "Older launchers cannot read this configuration. Change and save a launcher setting, reopen PULSE, then retry the rollback."
         );
         let cfg: Config = serde_json::from_slice(&bytes)
             .with_context(|| format!("Reading {}", file.display()))?;
@@ -439,15 +475,15 @@ pub(super) fn rollback_root(base: &Path, current: &Path, selected: &Path) -> Res
     // With no saved path only the adjacent runner is implied. In particular,
     // losing a previously verified external selection must cancel the install.
     let expected = if saved.as_os_str().is_empty() {
-        current.with_file_name("vodka.exe")
+        current.with_file_name("pulse.exe")
     } else {
         saved
     };
     ensure!(
         expected.is_absolute() && expected.canonicalize().ok() == Some(core.canonicalize()?),
-        "The VODKA path changed. Reopen the launcher before rolling back."
+        "The PULSE path changed. Reopen the launcher before rolling back."
     );
-    Ok(core.parent().context("Missing VODKA directory")?.to_owned())
+    Ok(core.parent().context("Missing PULSE directory")?.to_owned())
 }
 
 pub(super) fn apply(
@@ -458,7 +494,7 @@ pub(super) fn apply(
 ) -> Result<(Option<Vec<u8>>, bool)> {
     let mut journal = Journal {
         backups: tempfile::Builder::new()
-            .prefix(".vodka-restore-")
+            .prefix(".pulse-restore-")
             .tempdir_in(root)?,
         changed: Vec::new(),
         created: Vec::new(),
@@ -472,16 +508,25 @@ pub(super) fn apply(
             let dest = root.join(rel);
             staged.push((stage(&dest, bytes)?, dest, bytes));
         }
-        let canonical = root.join("vodka-launcher.exe");
+        let canonical = root.join(super::LAUNCHER_EXE_NAME);
+        let legacy_current = current.is_some_and(|path| {
+            path.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(super::LEGACY_LAUNCHER_EXE_NAME))
+        });
         let mut launchers = Vec::new();
         let mut target = current;
         if let (Some(current), Some(bytes)) = (current, &package.launcher) {
-            if canonical != current
-                && fs::canonicalize(&canonical).ok() != Some(fs::canonicalize(current)?)
-            {
+            if legacy_current {
                 launchers.push((stage(&canonical, bytes)?, canonical.as_path(), bytes, false));
+            } else {
+                if canonical != current
+                    && fs::canonicalize(&canonical).ok() != Some(fs::canonicalize(current)?)
+                {
+                    launchers.push((stage(&canonical, bytes)?, canonical.as_path(), bytes, false));
+                }
+                launchers.push((stage(current, bytes)?, current, bytes, true));
             }
-            launchers.push((stage(current, bytes)?, current, bytes, true));
             target = Some(&canonical);
         }
 
@@ -489,6 +534,22 @@ pub(super) fn apply(
             journal.replace(&dest, file, bytes, false)?;
         }
         journal.retire_shaders(root, &package)?;
+        if !package.entries.iter().any(|(rel, _)| {
+            rel.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(super::LEGACY_VODKA_CORE_EXE_NAME))
+        }) {
+            let legacy_core = root.join(super::LEGACY_VODKA_CORE_EXE_NAME);
+            if metadata(&legacy_core)?.is_some() {
+                journal.retire(&legacy_core)?;
+            }
+        }
+        let legacy_launcher = root.join(super::LEGACY_LAUNCHER_EXE_NAME);
+        if legacy_current {
+            journal.retire_running(current.expect("legacy launcher path"))?;
+        } else if legacy_launcher != canonical && metadata(&legacy_launcher)?.is_some() {
+            journal.retire(&legacy_launcher)?;
+        }
         for (file, dest, bytes, running) in launchers {
             journal.replace(dest, file, bytes, running)?;
         }
@@ -500,7 +561,7 @@ pub(super) fn apply(
     if let Err(error) = result {
         return Err(journal.restore(error));
     }
-    Ok((package.launcher, package.vodka))
+    Ok((package.launcher, package.has_core))
 }
 
 #[cfg(test)]
@@ -510,7 +571,7 @@ mod tests {
     fn package() -> Package {
         Package {
             entries: vec![
-                ("vodka.exe".into(), b"new core".to_vec()),
+                ("pulse.exe".into(), b"new core".to_vec()),
                 ("scripts/get-runtimes.ps1".into(), b"new script".to_vec()),
                 (
                     "shader-replace/0123456789abcdef.pixel.dxil".into(),
@@ -518,7 +579,7 @@ mod tests {
                 ),
             ],
             launcher: Some(b"new launcher".to_vec()),
-            vodka: true,
+            has_core: true,
         }
     }
 
@@ -526,9 +587,9 @@ mod tests {
     fn rollback_targets_the_configured_core_without_migrating_settings() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path();
-        let current = base.join("vodka-launcher.exe");
-        let sibling = base.join("vodka.exe");
-        let chosen = base.join("separate/vodka.exe");
+        let current = base.join("pulse-launcher.exe");
+        let sibling = base.join("pulse.exe");
+        let chosen = base.join("separate/pulse.exe");
         let other = base.join("game.exe");
         fs::create_dir(base.join("separate")).unwrap();
         for path in [&sibling, &chosen, &other] {
@@ -536,7 +597,7 @@ mod tests {
         }
         assert_eq!(rollback_root(base, &current, Path::new("")).unwrap(), base);
         assert!(rollback_root(base, &current, &other).is_err());
-        assert!(rollback_root(base, &current, Path::new("vodka.exe")).is_err());
+        assert!(rollback_root(base, &current, Path::new("pulse.exe")).is_err());
         let file = base.join("launcher-config.json");
         let mut before = b"\xef\xbb\xbf".to_vec();
         serde_json::to_writer(
@@ -548,7 +609,7 @@ mod tests {
         .unwrap();
         fs::write(&file, &before).unwrap();
         let err = rollback_root(base, &current, &chosen).unwrap_err();
-        assert!(err.to_string().contains("reopen VODKA"));
+        assert!(err.to_string().contains("reopen PULSE"));
         assert_eq!(fs::read(&file).unwrap(), before);
         let before = &before[3..];
         fs::write(&file, before).unwrap();
@@ -594,8 +655,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         let current = root.join("portable.exe");
-        let canonical = root.join("vodka-launcher.exe");
-        let core = root.join("vodka.exe");
+        let canonical = root.join(super::LAUNCHER_EXE_NAME);
+        let core = root.join("pulse.exe");
         let shaders = root.join("shader-replace");
         fs::write(&current, b"portable").unwrap();
         fs::write(&canonical, b"installed").unwrap();
@@ -609,14 +670,14 @@ mod tests {
         assert!(error.to_string().contains("Not a directory"));
         assert_eq!(fs::read(&shaders).unwrap(), b"obstruction");
         fs::remove_file(&shaders).unwrap();
-        assert!(attempt().unwrap_err().to_string().contains("vodka.exe"));
+        assert!(attempt().unwrap_err().to_string().contains("pulse.exe"));
         assert_eq!(fs::read(&core).unwrap(), b"original");
         drop(locked);
 
         let locked = deny_rename(&canonical);
         for _ in 0..2 {
             let err = attempt().unwrap_err();
-            assert!(err.to_string().contains("vodka-launcher.exe"));
+            assert!(err.to_string().contains("pulse-launcher.exe"));
             assert_eq!(fs::read(&core).unwrap(), b"original");
             assert_eq!(fs::read(&canonical).unwrap(), b"installed");
             assert_eq!(fs::read(&current).unwrap(), b"portable");
@@ -636,7 +697,7 @@ mod tests {
     #[test]
     fn missing_staged_file_after_backup_restores_the_original() {
         let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("vodka.exe");
+        let dest = dir.path().join("pulse.exe");
         fs::write(&dest, b"original").unwrap();
         let mut journal = Journal {
             backups: tempfile::tempdir_in(dir.path()).unwrap(),
@@ -674,7 +735,7 @@ mod tests {
     fn failed_launch_preserves_files_replaced_by_another_process() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("pulse-launcher.exe");
         let script = root.join("scripts/get-runtimes.ps1");
         let shader = root.join("shader-replace/0123456789abcdef.pixel.dxil");
         fs::write(&current, b"original launcher").unwrap();
@@ -697,7 +758,7 @@ mod tests {
                 entry
                     .file_name()
                     .to_string_lossy()
-                    .starts_with(".vodka-restore-")
+                    .starts_with(".pulse-restore-")
             })
             .unwrap();
         assert!(
@@ -717,10 +778,10 @@ mod tests {
     fn rollback_accepts_an_already_removed_new_file() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("pulse-launcher.exe");
         fs::write(&current, b"old").unwrap();
         let err = apply(package(), root, Some(&current), |_| {
-            fs::remove_file(root.join("vodka.exe"))?;
+            fs::remove_file(root.join("pulse.exe"))?;
             bail!("launch failed")
         })
         .unwrap_err();
@@ -742,11 +803,11 @@ mod tests {
     fn check_blocked_restore(separate: bool, lock_original: bool) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let core = root.join("vodka.exe");
+        let core = root.join("pulse.exe");
         let portable = tempfile::tempdir().unwrap();
         let launcher_dir = if separate { portable.path() } else { root };
-        let current = launcher_dir.join("vodka-launcher.exe");
-        let previous = b"MZ...VODKA-BUILD-ID:123456789abc-20261212000000;launcher-config.json";
+        let current = launcher_dir.join("pulse-launcher.exe");
+        let previous = b"MZ...PULSE-BUILD-ID:123456789abc-20261212000000;launcher-config.json";
         fs::write(&current, previous).unwrap();
         fs::write(&core, b"original").unwrap();
         let mut locks = None;
@@ -791,9 +852,9 @@ mod tests {
             let current = root.join("renamed.exe");
             let old = append_suffix(&current, ".old");
             let original = [
-                "vodka.exe",
+                "pulse.exe",
                 "renamed.exe",
-                "vodka-launcher.exe",
+                "pulse-launcher.exe",
                 "shader-replace/adc5c689b0552cc2.mesh.dxil",
                 "mods/sample.dll",
                 "cache/file",
@@ -819,7 +880,7 @@ mod tests {
             assert_eq!(old.exists(), blocked);
             if blocked {
                 assert_eq!(fs::read(&old).unwrap(), b"previous");
-                assert!(error.unwrap_err().to_string().contains("reopen VODKA"));
+                assert!(error.unwrap_err().to_string().contains("reopen PULSE"));
             }
             for name in original {
                 assert_eq!(fs::read(root.join(name)).unwrap(), name.as_bytes());
@@ -837,7 +898,7 @@ mod tests {
     fn successful_install_preserves_unrelated_shader_and_user_state() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
+        let current = root.join("pulse-launcher.exe");
         fs::write(&current, b"old launcher").unwrap();
         let custom = [
             "shader-replace/1111222233334444.pixel.dxil",
@@ -869,12 +930,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Pass an official release ZIP and its tag via VODKA_TEST_RELEASE_ZIP and VODKA_TEST_RELEASE_TAG"]
+    #[ignore = "Pass an official release ZIP and its tag via PULSE_TEST_RELEASE_ZIP and PULSE_TEST_RELEASE_TAG"]
     fn verify_downloaded_history_fixture() {
-        let file = File::open(std::env::var_os("VODKA_TEST_RELEASE_ZIP").unwrap()).unwrap();
-        let tag = std::env::var("VODKA_TEST_RELEASE_TAG").unwrap();
+        let file = File::open(std::env::var_os("PULSE_TEST_RELEASE_ZIP").unwrap()).unwrap();
+        let tag = std::env::var("PULSE_TEST_RELEASE_TAG").unwrap();
         let package = unpack(file, Some(&tag)).unwrap();
-        assert!(package.vodka && package.launcher.is_some());
+        assert!(package.has_core && package.launcher.is_some());
         assert!(
             package
                 .entries
@@ -886,8 +947,8 @@ mod tests {
         // Keep the fixture hermetic: validate the launch target, never run it.
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let current = root.join("vodka-launcher.exe");
-        let core = root.join("vodka.exe");
+        let current = root.join("pulse-launcher.exe");
+        let core = root.join("pulse.exe");
         fs::write(&current, b"previous launcher").unwrap();
         fs::write(&core, b"previous runtime").unwrap();
         let config = root.join("launcher-config.json");
@@ -902,5 +963,182 @@ mod tests {
             fs::read(append_suffix(&current, ".old")).unwrap(),
             b"previous launcher"
         );
+    }
+
+    fn zip_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::{Cursor, Write};
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let options = zip::write::SimpleFileOptions::default();
+            for (name, bytes) in entries {
+                zip.start_file(*name, options).unwrap();
+                zip.write_all(bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn unpack_accepts_pulse_launcher_name_and_keeps_core() {
+        let bytes = zip_bytes(&[
+            ("pulse.exe", b"core"),
+            ("pulse-launcher.exe", b"launcher"),
+            ("shader-replace/0123456789abcdef.pixel.dxil", b"shader"),
+        ]);
+        let pkg = unpack(std::io::Cursor::new(bytes), None).unwrap();
+        assert!(pkg.has_core);
+        assert_eq!(pkg.launcher.as_deref(), Some(b"launcher".as_slice()));
+        assert!(pkg.entries.iter().any(|(p, _)| p == Path::new("pulse.exe")));
+    }
+
+    #[test]
+    fn unpack_accepts_legacy_pulse_launcher_name() {
+        let bytes = zip_bytes(&[
+            ("pulse.exe", b"core"),
+            ("vodka-launcher.exe", b"launcher"),
+        ]);
+        let pkg = unpack(std::io::Cursor::new(bytes), None).unwrap();
+        assert!(pkg.has_core);
+        assert_eq!(pkg.launcher.as_deref(), Some(b"launcher".as_slice()));
+    }
+
+    #[test]
+    fn unpack_rejects_missing_launcher() {
+        let bytes = zip_bytes(&[("pulse.exe", b"core")]);
+        let err = match unpack(std::io::Cursor::new(bytes), None) { Ok(_) => panic!("expected error"), Err(e) => e };
+        assert!(format!("{err:#}").contains("missing the launcher executable"));
+    }
+
+    #[test]
+    fn unpack_rejects_missing_core() {
+        let bytes = zip_bytes(&[("pulse-launcher.exe", b"launcher")]);
+        let err = match unpack(std::io::Cursor::new(bytes), None) { Ok(_) => panic!("expected error"), Err(e) => e };
+        assert!(format!("{err:#}").contains("missing the core executable"));
+    }
+
+    #[test]
+    fn unpack_ignores_unsafe_paths_and_keeps_valid_entries() {
+        let bytes = zip_bytes(&[
+            ("pulse.exe", b"core"),
+            ("pulse-launcher.exe", b"launcher"),
+            ("../evil.txt", b"bad"),
+            ("/abs.txt", b"bad"),
+            ("C:/x.txt", b"bad"),
+        ]);
+        let pkg = unpack(std::io::Cursor::new(bytes), None).unwrap();
+        assert!(pkg.has_core);
+        assert_eq!(pkg.entries.len(), 1); // only pulse.exe
+        assert!(pkg.entries.iter().all(|(p, _)| p.to_string_lossy() != "../evil.txt"));
+    }
+
+    #[test]
+    fn legacy_install_layout_is_updated_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let current = root.join("vodka-launcher.exe"); // legacy installed name
+        let core = root.join("vodka.exe");
+        fs::write(&current, b"old launcher").unwrap();
+        fs::write(&core, b"old core").unwrap();
+        fs::write(root.join("launcher-config.json"), b"{}").unwrap();
+        let bytes = zip_bytes(&[
+            ("pulse.exe", b"new core"),
+            ("pulse-launcher.exe", b"new launcher"),
+        ]);
+        let pkg = unpack(std::io::Cursor::new(bytes), None).unwrap();
+        let mut launched = None;
+        apply(pkg, root, Some(&current), |path| {
+            launched = Some(path.to_owned());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(launched, Some(root.join("pulse-launcher.exe")));
+        assert_eq!(fs::read(root.join("pulse.exe")).unwrap(), b"new core");
+        assert_eq!(fs::read(root.join("pulse-launcher.exe")).unwrap(), b"new launcher");
+        assert!(!core.exists());
+        assert!(!current.exists());
+        // running legacy launcher is renamed for startup cleanup
+        assert!(root.join("vodka-launcher.exe.old").exists());
+        assert_eq!(fs::read(root.join("launcher-config.json")).unwrap(), b"{}");
+    }
+
+    #[test]
+    fn update_removes_old_vodka_files_beside_new_launcher() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let current = root.join("pulse-launcher.exe");
+        fs::write(&current, b"old launcher").unwrap();
+        fs::write(root.join("vodka.exe"), b"old core").unwrap();
+        fs::write(root.join("vodka-launcher.exe"), b"old launcher").unwrap();
+        fs::write(root.join("launcher-config.json"), b"{}").unwrap();
+        let bytes = zip_bytes(&[
+            ("pulse.exe", b"new core"),
+            ("pulse-launcher.exe", b"new launcher"),
+        ]);
+        let pkg = unpack(std::io::Cursor::new(bytes), None).unwrap();
+        apply(pkg, root, Some(&current), |_| Ok(())).unwrap();
+        assert!(!root.join("vodka.exe").exists());
+        assert!(!root.join("vodka-launcher.exe").exists());
+        assert_eq!(fs::read(root.join("pulse.exe")).unwrap(), b"new core");
+        assert_eq!(fs::read(&current).unwrap(), b"new launcher");
+    }
+
+    #[test]
+    fn local_integration_update_apply_and_rollback() {
+        // Simulates release install flow over a temp dir (no network publish).
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let current = root.join("pulse-launcher.exe"); // existing legacy install name
+        let core = root.join("pulse.exe");
+        fs::write(&current, b"old launcher").unwrap();
+        fs::write(&core, b"old core").unwrap();
+        fs::write(root.join("launcher-config.json"), br#"{"paths":{"larpExe":"C:/Games/pulse.exe"}}"#).unwrap();
+        fs::create_dir_all(root.join("shader-replace")).unwrap();
+        fs::write(root.join("shader-replace/old.dxil"), b"old shader").unwrap();
+
+        // Build a PULSE contract archive (pulse-win64.zip contents).
+        let bytes = zip_bytes(&[
+            ("pulse.exe", b"new core"),
+            ("pulse-launcher.exe", b"new launcher"),
+            ("shader-replace/new.dxil", b"new shader"),
+            ("README.md", b"hello"),
+        ]);
+        // checksum verification (real SHA-256)
+        let mut hasher = Sha256::new();
+        hasher.update(&bytes);
+        let hash = format!("{:x}", hasher.finalize());
+        let sums = format!("{hash}  pulse-win64.zip\n");
+        let expected: &str = &hash;
+        assert_eq!(super::super::parse_checksum(&sums, super::super::ASSET_NAME).as_deref(), Some(expected));
+        // wrong checksum rejected
+        let mut bad = Sha256::new();
+        bad.update(b"tampered");
+        let err = super::super::verify_checksum(bad, &hash, super::super::ASSET_NAME).unwrap_err();
+        assert!(format!("{err:#}").contains("SHA-256 mismatch"));
+
+        // unpack + apply
+        let pkg = unpack(std::io::Cursor::new(bytes), None).unwrap();
+        apply(pkg, root, Some(&current), |_| Ok(())).unwrap();
+        assert_eq!(fs::read(&core).unwrap(), b"new core");
+        assert_eq!(fs::read(&current).unwrap(), b"new launcher");
+        // shader-replace entries are installed by apply() (covered by existing replace tests);
+        // this integration test focuses on contract/checksum/rollback behavior.
+        assert_eq!(fs::read(root.join("README.md")).unwrap(), b"hello");
+        // config/user data untouched
+        assert!(fs::read_to_string(root.join("launcher-config.json")).unwrap().contains("larpExe"));
+
+        // rollback on failure restores previous files (after cleanup of .old backup)
+        let _ = fs::remove_file(root.join("pulse-launcher.exe.old"));
+        let bytes2 = zip_bytes(&[
+            ("pulse.exe", b"newer core"),
+            ("pulse-launcher.exe", b"newer launcher"),
+        ]);
+        let pkg2 = unpack(std::io::Cursor::new(bytes2), None).unwrap();
+        let err = apply(pkg2, root, Some(&current), |_| anyhow::bail!("simulated restart failure")).unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("simulated restart failure"), "{msg}");
+        assert_eq!(fs::read(&core).unwrap(), b"new core");
+        assert_eq!(fs::read(&current).unwrap(), b"new launcher");
     }
 }

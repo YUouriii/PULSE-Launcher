@@ -5,6 +5,13 @@ import m from './vram-model.json' with { type: 'json' }
 type Segment = { id: string; labelKey: string; gb: number; kind: 'base' | 'feature' | 'experimental' }
 type Reason = { key: string; params: string[] }
 export const presetAdvice = 'DLSS preset {0} is demanding on this GPU. Try preset K.'
+export const int8Advice = 'Ray Reconstruction is heavy on this card. Set DLSS INT8 acceleration to {0} to make it faster.'
+
+// RTX 20 and 30 cards run the standard Ray Reconstruction model slowly.
+export function suggestInt8(launch: LaunchOptions, hw: Hardware | undefined, rayReconstruction: string, linux: boolean) {
+  return !linux && launch.dlssInt8 === 'off' && rayReconstruction === 'on'
+    && (hw?.arch === 'turing' || hw?.arch === 'ampere')
+}
 const trims = [
   ['neural_rendering', 'off'], ['ray_reconstruction', 'off'], ['frame_warp', 'off'],
   ['dlssInt8', 'off'], ['dlssPreset', 'default'], ['texture_detail', '1 level down'],
@@ -41,6 +48,8 @@ function signatureFields(hw: Hardware | undefined, launch: LaunchOptions, v: Val
     frameGenerator: v.frame_generator ?? 'default', textureDetail: v.texture_detail ?? 'default',
     frameWarp: v.frame_warp ?? 'default', neuralRendering: v.neural_rendering ?? 'default',
     neuralRenderingScale: v.neural_rendering_scale ?? 'default',
+    neuralRenderingPasses: v.neural_rendering_passes === '2x' || v.neural_rendering_passes === '3x'
+      ? v.neural_rendering_passes : '1x',
     bvhQuality: v.bvh_quality ?? 'default', vehicleMaxTextureQuality: v.vehicle_max_texture_quality ?? 'default',
     proDetail: launch.console === 'series-x' && v.bvh_quality === 'ultra' && v.vehicle_max_texture_quality === 'ultra',
   }
@@ -53,7 +62,66 @@ export type VramObserved = ReturnType<typeof signatureFields> & {
 }
 
 export function fitHardware(hw: Hardware | undefined) {
-  return [hw?.gpu, hw?.driverVersion, hw?.arch, hw?.vendorId, hw?.vramBytes]
+  return [hw?.gpu, hw?.driverVersion, hw?.arch, hw?.vendorId, hw?.vramBytes, hw?.ramBytes]
+}
+
+export interface RamFit {
+  verdict: 'fits' | 'tight' | 'over'
+  estimated_gb: number
+  total_ram_gb: number
+  segments: Segment[]
+  reason: string
+}
+
+/**
+ * Approximate system RAM the game needs for the current settings, from the
+ * same shared model as the VRAM estimate. It is a guide, not a limit: the
+ * Windows and apps reserve is subtracted before judging the verdict.
+ */
+export function evaluateRamFit(hw: Hardware | undefined, config: Config, settings: Values): RamFit | undefined {
+  const total = Math.round((hw?.ramBytes ?? 0) / 2 ** 20)
+  if (!total) return undefined
+  const launch = { ...config.launch }
+  const values: Values = { ...settings, ...config.linux?.pins }
+  const s = signatureFields(hw, launch, values)
+  const x = s.console === 'series-x'
+  const tier = x ? 1 : 0
+  const nvidia = hw?.vendorId === 0x10de || ['turing', 'ampere', 'ada', 'blackwell'].includes(hw?.arch ?? 'unknown')
+  const enabled = s.upscaler !== 'off'
+  const dlss = nvidia && ['dlss', 'default'].includes(s.upscaler)
+  const ram = m.ram
+  const segments: Segment[] = []
+  let estimate = 0
+  const add = (id: string, labelKey: string, cost: number, kind: Segment['kind'] = 'base') => {
+    if (cost <= 0) return
+    estimate += cost
+    segments.push({ id, labelKey, gb: cost / 1024, kind })
+  }
+  let base = ram.title_base[tier]
+  if (s.textureDetail === '1 level down') base -= ram.texture_one
+  if (s.textureDetail === '2 levels down') base -= ram.texture_two
+  add('console', x ? 'Series X' : 'Series S', base)
+  // The streamed texture pool lives in host memory on both profiles.
+  add('streamed', 'Streamed textures', x ? m.stream_x : m.stream_s)
+  if (dlss && s.rayReconstruction === 'on') add('ray_reconstruction', 'Ray Reconstruction', ram.rr, 'experimental')
+  const fgIndex = ['2x', '3x', '4x'].indexOf(s.frameGeneration)
+  if (enabled && fgIndex >= 0) add('frame_generation', 'Frame generation', ram.fg[fgIndex], 'feature')
+  if (nvidia && enabled && s.frameWarp === 'on') add('frame_warp', 'Reflex Frame Warp', ram.warp, 'experimental')
+  if (nvidia && enabled && s.neuralRendering === 'on') add('neural_rendering', 'Neural Rendering', ram.neural, 'experimental')
+  const usable = total - ram.os_reserve
+  const over = estimate > usable
+  const tight = !over && estimate > usable - ram.tight_margin
+  return {
+    verdict: over ? 'over' : tight ? 'tight' : 'fits',
+    estimated_gb: estimate / 1024,
+    total_ram_gb: total / 1024,
+    segments,
+    reason: over
+      ? 'Likely too much for your RAM. Lower textures, close other apps or turn on Play Boost.'
+      : tight
+        ? 'Tight for RAM. Close other apps or turn on Play Boost.'
+        : 'Fits in RAM.',
+  }
 }
 
 export function fitSignature(hw: Hardware | undefined, config: Config, values: Values): string {
@@ -133,8 +201,11 @@ function measure(hw: Hardware | undefined, launch: LaunchOptions, values: Values
     m.rr[tier] - (s.dlssInt8 !== 'off' ? m.int8_discount : 0) + extra, 'experimental')
   if (nvidia && enabled && s.neuralRendering === 'on' && !linux) {
     const nr = ['25%', '50%', '75%'].includes(s.neuralRenderingScale) ? parseInt(s.neuralRenderingScale) / 100 : 1
+    const work = pixels * nr * nr
+    const passes = (hw?.vramBytes ?? 0) > 8 * 2 ** 30 ? parseInt(s.neuralRenderingPasses) : 1
+    const ping = passes > 1 ? Math.ceil(work * 4 / 2 ** 20) : 0
     add('neural_rendering', 'Neural Rendering',
-      m.neural_base + round(m.neural_rate * (out / (m.output_pixels / 1e6)) * nr * nr), 'experimental')
+      passes * (m.neural_base + round(m.neural_rate * (work / m.output_pixels))) + ping, 'experimental')
   }
   // An imported DLSS preference falls back to FSR without changing the saved signature.
   const fallback = !nvidia && s.frameGenerator === 'dlss'
@@ -181,7 +252,7 @@ export function evaluateConfigFit(hw: Hardware | undefined, config: Config, sett
   const measureCurrent = () => measure(hw, launch, values, !!config.linux, observed?.medianBudgetMb ?? 0)
   const fit = measureCurrent()
   if (observed && Object.entries(signatureFields(hw, launch, values)).every(([key, value]) =>
-    observed[key as keyof VramObserved] === value)) fit.observed = observed
+    (key === 'neuralRenderingPasses' ? observed.neuralRenderingPasses ?? '1x' : observed[key as keyof VramObserved]) === value)) fit.observed = observed
   let current = fit
   for (const [key, value] of trims) {
     if (current.verdict === 'fits') break

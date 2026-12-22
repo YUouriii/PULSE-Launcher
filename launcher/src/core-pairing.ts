@@ -1,3 +1,4 @@
+import { saveConfig } from './persistence'
 import { el, tx } from './render'
 import { state } from './state'
 import type { CoreMismatch } from './types'
@@ -11,7 +12,7 @@ export function sameCoreMismatch(a?: CoreMismatch, b?: CoreMismatch): boolean {
 }
 
 function pairKey(pair: CoreMismatch): string {
-  return `vodka.keep-core.${pair.launcherBuild}.${pair.selectedBuild}`
+  return `pulse.keep-core.${pair.launcherBuild}.${pair.selectedBuild}`
 }
 
 export function updateCoreMismatch(pair: CoreMismatch | null): void {
@@ -27,10 +28,15 @@ export function updateCoreMismatch(pair: CoreMismatch | null): void {
   drawCoreMismatch()
 }
 
-export function keepSelectedCore(pair: CoreMismatch): void {
+export async function keepSelectedCore(pair: CoreMismatch): Promise<void> {
   if (!sameCoreMismatch(pair, state.coreMismatch)) return
   state.keptCorePair = pairKey(pair)
   try { localStorage.setItem(state.keptCorePair, '1') } catch { /* session only */ }
+  // Persist explicit choice so startup migration does not re-select the bundled core.
+  if (!state.config.paths.larpExeUserSelected) {
+    state.config.paths.larpExeUserSelected = true
+    try { await saveConfig('PULSE core') } catch { /* local keep still applies */ }
+  }
   updateCoreMismatch(null)
   state.runtimeAuto?.changed()
 }
@@ -52,13 +58,13 @@ export function drawCoreMismatch(): void {
   host.innerHTML = `
     <div>
       <strong>${tx('Launcher and core builds differ. Shader preparation may fail.')}</strong>
-      <div>${tx('VODKA core')} (${esc(pair.selectedBuild)}) · <bdi>${esc(pair.selected)}</bdi></div>
+      <div>${tx('PULSE core')} (${esc(pair.selectedBuild)}) · <bdi>${esc(pair.selected)}</bdi></div>
       <div>${tx('Launcher')} (${esc(pair.launcherBuild)}) · ${pair.bundled
         ? `<bdi>${esc(pair.bundled)}</bdi>`
-        : tx('No matching bundled vodka.exe found.')}</div>
+        : tx('No matching bundled pulse.exe found.')}</div>
     </div>
     <div class="notice-actions">
-      <button class="btn sm primary" data-core="${pair.bundled ? 'switch' : 'pick'}"${disabled}>${pair.bundled ? tx('Use bundled vodka.exe') : tx('Locate core')}</button>
+      <button class="btn sm primary" data-core="${pair.bundled ? 'switch' : 'pick'}"${disabled}>${pair.bundled ? tx('Use bundled pulse.exe') : tx('Locate core')}</button>
       <button class="btn sm" data-core="keep"${disabled}>${tx('Keep selected core')}</button>
     </div>`
 }

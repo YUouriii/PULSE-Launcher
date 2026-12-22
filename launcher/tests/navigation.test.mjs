@@ -27,7 +27,7 @@ test('launcher modules have no import cycles and pages never import the shell', 
   for (const name of graph.keys()) visit(name, [])
 })
 
-const names = ['getTopbarSubtitle', 'primaryTab', 'sectionTabs', 'selectSub', 'selectTab', 'normalizeTab', 'runAction', 'renderPane', 'applySetupFix', 'selectSettingsSection', 'resetActiveSettingsTab', 'updateSystemBadge']
+const names = ['gameFileWarning', 'getTopbarSubtitle', 'primaryTab', 'sectionTabs', 'selectSub', 'selectTab', 'normalizeTab', 'runAction', 'renderPane', 'applySetupFix', 'selectSettingsSection', 'resetActiveSettingsTab', 'updateSystemBadge']
 const handlers = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name.text))
 assert.equal(handlers.length, names.length)
 const registry = statements.find(node => ts.isVariableStatement(node) &&
@@ -42,9 +42,11 @@ function fixture() {
   const pane = { setAttribute: (key, value) => { pane[key] = value } }
   const page = label => ({ render: () => label })
   const state = {
+    closeDropdown() {}, syncDropdowns() {}, dropdownTarget: field => field,
     esc: String, tx: String, document: { querySelector: () => ({ focus: () => calls.push('focus row') }) },
+    boot: { platform: { actions: ['benchmark'] } },
     tab: 'Play', icons: {}, canvas, pane, calls,
-    playPage: page('play'), settingsPage: page('settings'), savesPage: page('saves'),
+    playPage: page('play'), settingsPage: page('settings'), benchmarkPage: page('benchmark'), savesPage: page('saves'),
     modsPage: page('mods'), systemPage: page('system'), logsPage: page('logs'),
     pathStates: { dataDir: { state: 'ok' } },
     el(id) {
@@ -59,16 +61,39 @@ function fixture() {
     refreshSettings() {},
     refreshRuntimes: () => calls.push('runtimes'),
     refreshSaveSources: () => calls.push('saves'),
+    runModAction: async (name, button) => calls.push('mod ' + name + ' ' + (button?.dataset?.page ?? '')),
   }
   const ids = runInNewContext(script, state)
+  assert.deepEqual([...runInNewContext('primary', state)], ['Play', 'Settings', 'Saves', 'Mods', 'System'])
   const original = state.el
   state.badge = {}
   state.tabSystem = { ...original('tab-System'), setAttribute(k, v) { this[k] = v }, removeAttribute(k) { delete this[k] } }
   state.el = id => id === 'nav-badge-system' ? state.badge : id === 'tab-System' ? state.tabSystem : original(id)
-  assert.deepEqual([...ids], ['Play', 'Settings', 'Saves', 'Mods', 'System', 'Logs'])
+  assert.deepEqual([...ids], ['Play', 'Settings', 'Benchmark', 'Saves', 'Mods', 'System', 'Logs'])
   for (const id of ids) assert.equal(state.normalizeTab(id), id)
   return state
 }
+
+test('Benchmark is a Windows-only section of System and falls back to Health', () => {
+  const s = fixture()
+  s.selectTab('System')
+  const sections = () => [...s.sectionTabs().matchAll(/data-sub="([^"]+)"/g)].map(match => match[1])
+  assert.deepEqual(sections(), ['Health', 'Runtimes', 'Benchmark', 'Logs'])
+  s.selectSub('Benchmark')
+  assert.equal(s.tab, 'Benchmark')
+  assert.equal(s.subTab, 'Benchmark')
+  assert.equal(s.pane.innerHTML, 'benchmark')
+  assert.equal(s.pane['aria-labelledby'], 'tab-System')
+  s.selectSub('Logs')
+  assert.equal(s.tab, 'Logs')
+  s.boot.platform.actions = []
+  assert.deepEqual(sections(), ['Health', 'Runtimes', 'Logs'])
+  s.selectSub('Runtimes')
+  s.selectTab('Benchmark')
+  assert.equal(s.tab, 'System')
+  assert.equal(s.subTab, 'Health')
+  assert.equal(s.pane.innerHTML, 'system')
+})
 
 test('legacy links focus the new tab and reveal the right System section', () => {
   const s = fixture()
@@ -85,6 +110,22 @@ test('legacy links focus the new tab and reveal the right System section', () =>
   assert.equal(s.pane.innerHTML, 'logs')
   assert.equal(s.canvas.logs, true)
   assert.deepEqual(s.calls, ['focus tab-System'])
+})
+
+test('System section tabs select the matching section and scroll Runtimes into view', () => {
+  const s = fixture()
+  s.tab = 'System'
+  s.subTab = 'Health'
+  s.selectSub('Runtimes')
+  assert.equal(s.tab, 'System')
+  assert.equal(s.subTab, 'Runtimes')
+  assert.equal(s.pane.innerHTML, 'system')
+  assert.ok(s.calls.includes('scroll runtime-section'))
+  s.calls.length = 0
+  s.selectSub('Health')
+  assert.equal(s.subTab, 'Health')
+  assert.equal(s.canvas.scrollTop, 0)
+  assert.ok(!s.calls.includes('scroll runtime-section'))
 })
 
 test('same-page and cross-page section selection show the panel named by Reset', async () => {
@@ -136,6 +177,30 @@ test('import shortcut opens Saves without running PC or runtime checks', async (
   assert.deepEqual(s.calls, ['saves', 'focus saves-heading', 'scroll saves-heading'])
 })
 
+test('online mods, detail, install and shader cache actions route to the Mods page', async () => {
+  const s = fixture()
+  await s.runAction('mods-online-refresh')
+  await s.runAction('mods-online-open', { dataset: { page: 'owner/slug' } })
+  await s.runAction('mods-online-detail', { dataset: { page: 'owner/slug' } })
+  await s.runAction('mods-online-gallery')
+  await s.runAction('mods-detail-back')
+  await s.runAction('mods-install-file')
+  await s.runAction('mods-install-dismiss')
+  await s.runAction('cache-verify')
+  await s.runAction('cache-repair')
+  assert.deepEqual(s.calls, [
+    'mod mods-online-refresh ',
+    'mod mods-online-open owner/slug',
+    'mod mods-online-detail owner/slug',
+    'mod mods-online-gallery ',
+    'mod mods-detail-back ',
+    'mod mods-install-file ',
+    'mod mods-install-dismiss ',
+    'mod cache-verify ',
+    'mod cache-repair ',
+  ])
+})
+
 test('finishing a PC fix unlocks imports if the player switched to Saves', async () => {
   const s = fixture()
   const fix = Promise.withResolvers()
@@ -163,4 +228,15 @@ test('Manage profiles opens Settings, focuses the selector and removes the bar w
   assert.deepEqual(s.calls, ['focus settings-profile'])
   s.selectTab('Saves')
   assert.equal(s.pane.innerHTML, 'saves')
+})
+
+test('the idle game file warning opens System Health even from a different System subtab', async () => {
+  const s = fixture()
+  s.tab = 'System'
+  s.subTab = 'Runtimes'
+  s.setupChecks = [{ id: 'gamefiles', status: 'bad' }]
+  await s.runAction('rail-status')
+  assert.equal(s.tab, 'System')
+  assert.equal(s.subTab, 'Health')
+  assert.ok(s.calls.includes('checks'))
 })

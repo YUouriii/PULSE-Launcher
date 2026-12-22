@@ -2,6 +2,7 @@ import { editRunner, resolvePendingImport, runRunnerAction } from './runner-acti
 import type { DiagnosticLogLine, DiagnosticStatus } from './api/diagnostics'
 import { listenForProcessStatus } from './api/launcherShell'
 import { fovSetting, hdrSliderFields, percentageKeys, titleSwitchOff } from './controls'
+import { dropdownTarget, installDropdowns } from './dropdown'
 import { setNotice } from './feedback'
 import { setLanguage, t } from './i18n'
 import { type ModChange } from './mods'
@@ -55,7 +56,7 @@ import {
 } from './palette'
 import { changePath, pickPath, refreshReady, resolveCoreMismatch } from './paths'
 import { applyConsoleProfile, applyPreset, smartFrameGeneration } from './graphics-presets'
-import { clearTrimUndo } from './vram-fit'
+import { autoTrimIfNeeded, clearTrimUndo } from './vram-fit'
 import { refreshSettings, saveConfig, saveTitleSetting } from './persistence'
 import { el, formatTimestamp } from './render'
 import { beginPreparation, finishPreparation } from './preparation'
@@ -83,7 +84,7 @@ import {
   updateSystemBadge,
   updateTopbarLiveChip,
 } from './shell'
-import { editProfile, profileEditBlocked, showProfileEditor } from './profiles'
+import { editProfile, positionProfileBar, profileEditBlocked, showProfileEditor } from './profiles'
 import { state } from './state'
 import { createRuntimeAuto } from './runtime-auto'
 import {
@@ -111,6 +112,12 @@ import './identity.css'
 import { showRow, stepRow } from './pages/settings/selector'
 
 function wireEvents(): void {
+  app.addEventListener('toggle', event => {
+    const bar = event.target
+    if (bar instanceof HTMLElement && bar.id === 'settings-profile-bar' && bar.matches(':popover-open')) {
+      positionProfileBar()
+    }
+  }, true)
   app.addEventListener('click', async event => {
     const target = event.target as HTMLElement
 
@@ -177,9 +184,9 @@ function wireEvents(): void {
       } else if (button.dataset.core) {
         await resolveCoreMismatch(button.dataset.core)
       } else if (button.dataset.pick) {
-        await pickPath(button.dataset.pick as keyof Paths | 'mfgUnlocker')
+        await pickPath(button.dataset.pick as any)
       } else if (button.dataset.clearPath) {
-        await changePath(button.dataset.clearPath as keyof Paths | 'mfgUnlocker', '')
+        await changePath(button.dataset.clearPath as any, '')
       } else if (button.dataset.process) {
         await launchProcess(button.dataset.process as ProcessKind)
       } else if (button.dataset.runtime) {
@@ -287,7 +294,7 @@ function wireEvents(): void {
     } else if (target.dataset.launcherLanguage) {
       void changeLanguage(target.value).catch(error => setNotice(error, true))
     } else if (target.dataset.path) {
-      void changePath(target.dataset.path as keyof Paths | 'mfgUnlocker', target.value.trim())
+      void changePath(target.dataset.path as any, target.value.trim())
     } else if (target.dataset.titleSwitch && target instanceof HTMLInputElement) {
       const key = target.dataset.titleSwitch
       const off = titleSwitchOff[key]
@@ -299,7 +306,7 @@ function wireEvents(): void {
       saveTitleSetting(target.dataset.setting, target.value)
       refreshSettingsViewPreservingFocus()
     } else if (target.dataset.option) {
-      handleLaunchInput(target, target.dataset.option as keyof LaunchOptions)
+      handleLaunchInput(target, target.dataset.option as keyof LaunchOptions | 'aspectRatio')
     } else if (handleBindingChange(target)) {
       if (target.dataset.kbBool === 'nativeAim') drawSettingsTabContent()
       else syncSettingsCounts()
@@ -407,7 +414,7 @@ function wireEvents(): void {
       if (event.key === 'Escape' && profileForm && !profileForm.hidden) {
         event.preventDefault()
         profileForm.hidden = true
-        el('settings-profile')?.focus()
+        dropdownTarget(el('settings-profile'))?.focus()
         return
       }
       if (navigate(event)) return
@@ -505,6 +512,21 @@ function wireEvents(): void {
     updateTopbarLiveChip()
     updateShaderDrawer()
   }, 1000)
+
+  // Watchdog: if the game is playing but no frame metric arrived for 60 s,
+  // offer a restart. Opt-in via localStorage 'pulse.watchdog' = '1'.
+  // Reset on any process status update, not only frame metrics.
+  let hangNoticed = false
+  window.setInterval(() => {
+    if (localStorage.getItem('pulse.watchdog') !== '1') return
+    if (!state.process?.active || state.process.kind !== 'play') { hangNoticed = false; return }
+    const last = state.telemetry.lastFrameAt
+    if (last == null) return
+    if (Date.now() - last < 60000) { hangNoticed = false; return }
+    if (hangNoticed) return
+    hangNoticed = true
+    setNotice(t('The game may be hung.'), true, [{ label: t('Restart game'), action: 'restart-game', primary: true }])
+  }, 10000)
 }
 
 async function refreshSetup(): Promise<void> {
@@ -524,12 +546,15 @@ async function refreshSetup(): Promise<void> {
 function handleProcessStatus(payload: DiagnosticStatus): void {
   const wasActive = !!state.process?.active
   state.process = payload
+  if (state.process?.active && state.process.kind === 'play') state.telemetry.lastFrameAt = Date.now()
   if (state.tab === 'Mods' && wasActive !== state.process.active) renderPane()
   if (state.process.active && !wasActive) {
     resetLiveMetrics(state.process.kind)
     if (state.process.kind === 'shaders') beginPreparation()
   }
   const autoPlay = wasActive && !state.process.active && state.process.kind === 'shaders' && finishPreparation()
+  // After finishPreparation, so the page sees whether shaders are now ready.
+  if (state.tab === 'Benchmark' && wasActive !== state.process.active) renderPane()
   if (!state.process.active) {
     state.stopping = false
     // Run an automatic runtime install that waited for the game to exit.
@@ -590,6 +615,7 @@ async function main(): Promise<void> {
   ])
 
   applyThemeToDocument(state.config.theme)
+  installDropdowns(app, () => !!state.capturingBind)
   wireEvents()
   renderPane()
   void syncWindowMaxState()
@@ -623,6 +649,7 @@ async function main(): Promise<void> {
   // runtime_status includes the build comparison. Publish the choice before
   // auto-install can target the old installation (including on a Play request).
   state.runtimeAuto?.start(Promise.all([settings, runtimes, hardware]))
+  void Promise.all([settings, runtimes, hardware]).then(() => autoTrimIfNeeded())
 }
 
 async function detectHardware(): Promise<void> {

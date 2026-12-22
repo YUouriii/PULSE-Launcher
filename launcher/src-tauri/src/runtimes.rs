@@ -208,7 +208,7 @@ const PACKAGES: &[Package] = &[
             pin: Some("032735c063d372d52961ca4583d449fa2f800be74d5d6373da3ee9b574bc0860"),
         },
         members: &[
-            // Use a private name so Windows only loads the DLL when VODKA requests it.
+            // Use a private name so Windows only loads the DLL when PULSE requests it.
             Member::new(
                 "dlssg_sm86.dll",
                 "version.dll",
@@ -901,7 +901,7 @@ pub fn install(app: &AppHandle, root: &Path, id: Option<&str>, batch: &InstallBa
         // connecting and each stalled read; `deadline` bounds the whole transfer.
         .connect_timeout(Duration::from_secs(if automatic { 5 } else { 15 }))
         .read_timeout(Duration::from_secs(if automatic { 45 } else { 900 }))
-        .user_agent("VODKA Launcher/0.7.8")
+        .user_agent("PULSE Launcher/1.0.0")
         .build()?;
     if let Some(id) = id {
         let package = lookup(id)?;
@@ -967,6 +967,41 @@ pub fn import(app: &AppHandle, root: &Path, id: &str, files: &[PathBuf]) -> Resu
         }
     }
     guarded_commit(&dir, staged, None)
+}
+
+/// Remove only the verified member files of one runtime package, then prune
+/// empty folders that held them. Other files and the package folder stay.
+pub fn remove(root: &Path, id: &str) -> Result<()> {
+    let package = lookup(id)?;
+    let dir = root.join(package.folder);
+    if !dir.try_exists()? {
+        return Ok(());
+    }
+    ensure!(
+        dir.is_dir() && dir.canonicalize()?.starts_with(root.canonicalize()?),
+        "Component folder is outside the installation"
+    );
+    let _transaction = crate::updater::begin_file_transaction()?;
+    for member in package.members {
+        let file = dir.join(member.name);
+        if !file.try_exists()? {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&file)?;
+        ensure!(metadata.is_file(), "Expected a regular file");
+        fs::remove_file(&file).with_context(|| format!("Removing {}", file.display()))?;
+        let mut parent = file.parent();
+        while let Some(folder) = parent.filter(|folder| *folder != dir && folder.starts_with(&dir)) {
+            let empty = fs::read_dir(folder)
+                .map(|mut entries| entries.next().is_none())
+                .unwrap_or(false);
+            if !empty || fs::remove_dir(folder).is_err() {
+                break;
+            }
+            parent = folder.parent();
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

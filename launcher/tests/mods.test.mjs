@@ -6,10 +6,19 @@ import { frameGenProvider, launchHook, runtimePlan, vendor, warnNeuralRendering 
 
 registerHooks({
   resolve(specifier, context, next) {
-    return next(/^(\.\/locales\/|\.\/(controls|ui|i18n)$)/.test(specifier) ? specifier + '.ts' : specifier, context)
+    return next(/^(\.\/locales\/|\.\/(controls|ui|i18n|mod-detail)$)/.test(specifier) ? specifier + '.ts' : specifier, context)
   },
 })
-const { renderMods } = await import('../src/mods.ts')
+const {
+  formatModCategory,
+  modImage,
+  onlineModCategories,
+  onlineModMatches,
+  renderModDetail,
+  renderMods,
+  renderOnlineModCard,
+} = await import('../src/mods.ts')
+const { sanitizeModHtml } = await import('../src/mod-detail.ts')
 
 function fixture() {
   return {
@@ -64,6 +73,177 @@ test('busy state prevents changes but leaves browsing and refresh available', ()
   assert.match(html, /data-action="mods-browse" disabled/)
   assert.match(html, /data-action="mods-refresh">/)
   assert.match(renderMods({ ...list, vise: null, mods: [] }, '', false, false), /No native mods found/)
+})
+
+test('Mods page keeps extra panels inside its layout and shows loading and empty states', async () => {
+  await setLanguage('en')
+  const list = { folders: [{ path: 'mods', default: true }], mods: [], warnings: [], noMods: false, vise: null }
+  const html = renderMods(list, '', false, false, {
+    aside: '<section class="side-card cache-card"></section>',
+    below: '<section class="mods-online"></section>',
+  })
+  assert.match(html, /class="mods-side"/)
+  assert.match(html, /mod-empty/)
+  assert.match(html, /No mods in your mods folder yet/)
+  assert.ok(html.indexOf('mods-side') < html.indexOf('mods-online'))
+  assert.ok(html.includes('class="side-card cache-card"'))
+  const loading = renderMods(undefined, '', false, false)
+  assert.match(loading, /mods-page/)
+  assert.match(loading, /Loading mods/)
+})
+
+test('Mod descriptions allow safe formatting and links but strip scripts, styles and unsafe URLs', () => {
+  const html = sanitizeModHtml(
+    '<h3>Title</h3><p onclick="x()">a <b>b</b> &amp; 1 < 2</p>' +
+    '<script>alert(1)</script><img src="x" onerror="alert(2)">' +
+    '<a href="https://example.com/path?x=1&y=2" title="ok">safe</a>' +
+    '<a href="javascript:alert(3)">bad</a><a href="https://user:pass@example.com">creds</a>' +
+    '<a href="data:text/html,hi">data</a><!-- hidden -->'
+  )
+  assert.ok(html.includes('<h3>Title</h3>'))
+  assert.ok(html.includes('a <b>b</b> &amp; 1 &lt; 2'))
+  assert.ok(!/<script|<img|onclick|onerror|javascript:|data:text|hidden/i.test(html))
+  assert.ok(html.includes('<a href="https://example.com/path?x=1&amp;y=2" target="_blank" rel="noopener noreferrer nofollow" title="ok">safe</a>'))
+  assert.ok(html.includes('bad') && !html.includes('user:pass'))
+  assert.equal(sanitizeModHtml('<p>unclosed'), '<p>unclosed</p>')
+  assert.equal(sanitizeModHtml('<p>a <notatag> b</p>'), '<p>a  b</p>')
+  assert.equal(sanitizeModHtml("<p>Tom &amp; Jerry&#39;s &lt;tag&gt;</p>"), "<p>Tom &amp; Jerry&#39;s &lt;tag&gt;</p>")
+})
+
+test('mod images never point at remote URLs directly and load only through cached data URLs', () => {
+  const pending = modImage('https://api.vicemods6.com/media/media/a/b.png', '"<x>"')
+  assert.ok(pending.includes('data-mod-image="https://api.vicemods6.com/media/media/a/b.png"'))
+  assert.ok(!pending.includes(' src="'))
+  assert.ok(pending.includes('alt="&quot;&lt;x&gt;&quot;"'))
+  const loaded = modImage('https://api.vicemods6.com/media/media/a/b.png', 'art', url => ({ status: 'ready', data: 'data:image/png;base64,AAAA' }))
+  assert.ok(loaded.includes('src="data:image/png;base64,AAAA"'))
+  assert.ok(loaded.includes('is-loaded'))
+  const failed = modImage('https://api.vicemods6.com/media/media/a/b.png', 'art', () => ({ status: 'error' }))
+  assert.ok(failed.includes('is-error'))
+})
+
+test('mod detail page renders gallery, metadata, sanitized description and the external download route', async () => {
+  await setLanguage('en')
+  const detail = {
+    id: 'a',
+    name: '<b>Mod</b>',
+    summary: 'Summary <img src=x onerror=alert(1)>',
+    author: 'Jane <Doe>',
+    version: '1.2.3',
+    kind: 'script',
+    sizeBytes: 2048,
+    downloads: 1234,
+    pagePath: 'owner/slug',
+    descriptionHtml: '<p>Hello</p><script>alert(1)</script><a href="https://example.com">site</a>',
+    categories: ['Gameplay'],
+    tags: ['tag1'],
+    license: 'MIT',
+    updatedAt: '2026-01-02T03:04:05Z',
+    versionsCount: 3,
+    thumbnailUrl: 'https://api.vicemods6.com/media/media/a/thumb.png?w=640',
+    media: [
+      { url: 'https://api.vicemods6.com/media/media/a/one.png', thumbUrl: 'https://api.vicemods6.com/media/media/a/one.png?w=160', caption: 'First', width: 1280, height: 720 },
+      { url: 'https://api.vicemods6.com/media/media/a/two.png', thumbUrl: null, caption: 'Second' },
+    ],
+    dependencies: [{ name: 'VISE', relation: 'requires' }],
+    builds: ['Windows x64'],
+  }
+  const html = renderModDetail(detail, { galleryIndex: 1, images: url => ({ status: url.includes('two') ? 'ready' : 'loading', data: url.includes('two') ? 'data:image/png;base64,QQ==' : undefined }) })
+  assert.ok(!html.includes('<b>Mod</b>') && html.includes('&lt;b&gt;Mod&lt;/b&gt;'))
+  assert.ok(!html.includes('<img src=x') && html.includes('Summary &lt;img'))
+  assert.ok(!html.includes('<script>'))
+  assert.ok(html.includes('<a href="https://example.com/" target="_blank" rel="noopener noreferrer nofollow">site</a>'))
+  assert.ok(html.includes('data-action="mods-detail-back"'))
+  assert.equal(html.split('data-action="mods-online-open"').length - 1, 1)
+  assert.ok(html.includes('data-action="mods-online-open" data-page="owner/slug"'))
+  assert.ok(html.includes('data-action="mods-online-gallery" data-index="0"'))
+  assert.ok(html.includes('2 of 2'))
+  assert.ok(html.includes('Second'))
+  assert.ok(html.includes('src="data:image/png;base64,QQ=="'))
+  assert.ok(html.includes('1.2.3') && html.includes('Jane &lt;Doe&gt;') && html.includes('2.0 KB'))
+  assert.ok(html.includes('Gameplay') && html.includes('tag1') && html.includes('MIT') && html.includes('VISE'))
+  assert.ok(html.includes('Windows x64'))
+  assert.ok(html.includes('Downloads happen on the mod page'))
+  const empty = renderModDetail({ ...detail, media: [], descriptionHtml: '', thumbnailUrl: null, categories: [], tags: [], dependencies: [], builds: [] })
+  assert.ok(!empty.includes('mod-gallery'))
+  assert.ok(!empty.includes('No images for this mod.'))
+  assert.ok(!empty.includes('mod-image'))
+  assert.ok(empty.includes('No description provided.'))
+})
+
+test('online mod cards omit image boxes for mods without images and support category/search metadata', () => {
+  const base = {
+    id: 'one', name: 'Street Tools', summary: 'Handy utilities', author: 'Maker', version: '1.0',
+    kind: 'Tools', sizeBytes: 1024, downloads: 12, pagePath: 'chiev/street-tools',
+    categories: ['tools', 'gameplay'], source: 'chiev',
+  }
+  const withThumb = renderOnlineModCard({ ...base, thumbnailUrl: 'https://i.imgur.com/a.png' })
+  assert.ok(withThumb.includes('online-mod-thumb'))
+  assert.ok(withThumb.includes('data-mod-image="https://i.imgur.com/a.png"'))
+  assert.ok(withThumb.includes('Chiev VI'))
+  const noThumb = renderOnlineModCard({ ...base, id: 'two', thumbnailUrl: null })
+  assert.ok(!noThumb.includes('mod-image'))
+  assert.ok(!noThumb.includes('online-mod-thumb'))
+  assert.ok(noThumb.includes('has-no-thumb'))
+  assert.ok(noThumb.includes('data-categories="tools gameplay"'))
+  assert.ok(onlineModMatches(base, 'street tools', 'tools'))
+  assert.ok(onlineModMatches(base, 'chiev', 'all'))
+  assert.ok(!onlineModMatches(base, 'street', 'vehicles'))
+  assert.ok(!onlineModMatches(base, 'nothing', 'all'))
+  assert.deepEqual(onlineModCategories([base, { ...base, id: 'three', categories: ['menus'] }]), ['menus', 'tools', 'gameplay'].sort((a, b) => formatModCategory(a).localeCompare(formatModCategory(b))))
+  assert.equal(formatModCategory('menus'), 'Mod menus')
+  assert.equal(formatModCategory('custom_things'), 'Custom Things')
+})
+
+test('installed mods manager shows clear On/Off state and validated install/dropzone controls', () => {
+  const list = fixture()
+  list.noMods = false
+  const html = renderMods(list, '', false, false, { installing: false })
+  assert.ok(html.includes('Installed mods'))
+  assert.ok(html.includes('class="mod-state is-on">On<'))
+  assert.ok(html.includes('class="mod-state is-off">Off<'))
+  assert.ok(html.includes('data-action="mods-install-file"'))
+  assert.ok(html.includes('Install from file'))
+  assert.ok(html.includes('Drag and drop mod files here'))
+  assert.ok(html.includes('id="mod-drop-overlay" hidden'))
+  const busy = renderMods(list, '', false, true, { installing: true })
+  assert.ok(busy.includes('Installing…'))
+  assert.match(busy, /data-action="mods-install-file" disabled/)
+  const dropping = renderMods(list, '', false, false, { dropActive: true, installError: '<script>bad</script>' })
+  assert.ok(dropping.includes('is-dropping'))
+  assert.ok(!dropping.includes('id="mod-drop-overlay" hidden'))
+  assert.ok(!dropping.includes('<script>bad</script>') && dropping.includes('&lt;script&gt;bad&lt;/script&gt;'))
+  assert.ok(dropping.includes('data-action="mods-install-dismiss"'))
+})
+
+test('Mods page online and cache labels are translated in every language', async () => {
+  globalThis.document = { documentElement: {} }
+  const keys = [
+    'No mods in your mods folder yet',
+    'Copy .dll or .asi files into the mods folder, or pick an extra mods folder below.',
+    'Online mods',
+    'Browse community mods from vicemods6.com and Chiev VI. Open a mod page to download files, then copy them into your mods folder.',
+    'Loading online mods…',
+    'Could not load online mods.',
+    'No online mods found.',
+    'Open mod page',
+    'Search mods',
+    'Category',
+    'All categories',
+    'Clear filters',
+    'No mods match your filters.',
+    'Downloads happen on the mod page. Open it to download files.',
+    'Shader cache check',
+    'Verify shader cache',
+    'Verify cached shaders before playing. Repair replaces missing files.',
+    'Re-check',
+  ]
+  for (const [language] of LAUNCHER_LANGUAGES.slice(1)) {
+    if (language === 'en') continue
+    await setLanguage(language)
+    for (const key of keys) assert.notEqual(t(key), key, `${language} ${key}`)
+  }
+  await setLanguage('en')
 })
 
 const packages = ['agility', 'sdl', 'dlss', 'dlss-int8', 'dlss-rr', 'dlss-latewarp', 'streamline', 'mfg', 'fsr', 'xess']

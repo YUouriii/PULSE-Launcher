@@ -11,8 +11,8 @@ const names = ['sameCoreMismatch', 'pairKey', 'updateCoreMismatch', 'keepSelecte
 const functions = statements.filter(node => ts.isFunctionDeclaration(node) && names.includes(node.name?.text))
 assert.equal(functions.length, names.length)
 const script = new Script(launcherScript(functions.map(node => node.getText().replace(/^export /, '')).join('\n')))
-const old = 'F:/old & custom/vodka.exe'
-const bundled = 'F:/current/vodka.exe'
+const old = 'F:/old & custom/pulse.exe'
+const bundled = 'F:/current/pulse.exe'
 const mismatch = { selected: old, selectedBuild: 'old', launcherBuild: 'current', bundled }
 const tick = () => new Promise(resolve => setImmediate(resolve))
 
@@ -58,7 +58,7 @@ test('startup publishes both paths before automatic installs, switch commits onl
   assert.equal(s.host.hidden, false)
   assert.match(s.host.innerHTML, /old &amp; custom/)
   assert.ok(s.host.innerHTML.includes(bundled))
-  assert.match(s.host.innerHTML, /Use bundled vodka.exe/)
+  assert.match(s.host.innerHTML, /Use bundled pulse.exe/)
   assert.match(s.host.innerHTML, /Keep selected core/)
   for (const trigger of ['startup', 'change', 'play']) assert.equal(s.automaticRuntimeIds(trigger, s, s.packages).length, 0)
   const first = Promise.withResolvers()
@@ -87,7 +87,7 @@ test('Keep persists only for the two build IDs and never changes the selected pa
   assert.equal(s.host.hidden, true)
   assert.equal(s.config.paths.larpExe, old)
   assert.equal(s.automaticRuntimeIds('startup', s, s.packages).length, 1)
-  assert.ok(!s.saved)
+  assert.ok(s.saved) // Keep persists the explicit core selection.
   for (const [override, hidden] of [[{}, true], [{ launcherBuild: 'newer' }, false], [{ selectedBuild: 'other' }, false]]) {
     const next = fixture(storage)
     next.offer = { ...mismatch, ...override }
@@ -104,7 +104,7 @@ test('a changed bundle offers the picker, and a failed save leaves the warning a
   assert.ok(!s.saved)
   assert.match(s.host.innerHTML, /Locate core/)
   assert.doesNotMatch(s.host.innerHTML, /Use bundled/)
-  s.choice = 'F:/manual/vodka.exe'
+  s.choice = 'F:/manual/pulse.exe'
   s.failSave = true
   await s.resolveCoreMismatch('pick')
   assert.ok(s.calls.includes('picker'))
@@ -118,20 +118,36 @@ test('all launcher catalogs cover the native navigation and pairing messages', a
   const files = readdirSync(dir).filter(f => f.endsWith('.ts'))
   assert.equal(files.length, 13)
   const native = readFileSync(new URL('../src-tauri/src/process/runner.rs', import.meta.url), 'utf8')
-  const hint = native.match(/"(The selected vodka\.exe is from an older release[^"]+)"/)[1]
+  const hint = native.match(/"(The selected pulse\.exe is from an older release[^"]+)"/)[1]
   for (const file of files) {
     const { default: catalog } = await import(new URL(file, dir))
     assert.ok(catalog[hint]?.includes('--console'), file)
     for (const message of [
-      'Check the VODKA core in Settings → Launcher → Folders.',
-      'That is the launcher itself. Check the VODKA core in Settings → Launcher → Folders.',
-      'Choose the VODKA core in Settings → Launcher → Folders first.',
+      'Check the PULSE core in Settings → Launcher → Folders.',
+      'That is the launcher itself. Check the PULSE core in Settings → Launcher → Folders.',
+      'Choose the PULSE core in Settings → Launcher → Folders first.',
       'Choose the data directory in Settings → Launcher → Folders first.',
       'Choose the game folder in Settings → Launcher → Folders first.',
     ]) assert.ok(catalog[message], file + ' ' + message)
     for (const dest of ['System → Health → Remove foreign shaders', 'System → Runtimes', 'System → Logs → Open Logs Folder',
-      'Settings → Graphics → Frame generation → Unlock frame generation', 'Settings → Launcher → Folders → VODKA core']) {
+      'Settings → Graphics → Frame generation → Unlock frame generation', 'Settings → Launcher → Folders → PULSE core']) {
       assert.ok(Object.keys(catalog).some(key => key.includes(dest)), file + ' ' + dest)
     }
   }
+})
+
+test('changing game folders rechecks both a missing file and its recovery without changing tabs', async () => {
+  const s = fixture()
+  s.tab = 'Settings'
+  s.flushPendingWrites = s.refreshBindings = s.drawSettingsTabContent = () => {}
+  s.bindingsRevision = 0
+  for (const [path, status] of [['incomplete', 'bad'], ['complete', 'ok']]) {
+    s.scanning = [{ id: 'gamefiles', status }]
+    assert.equal(await s.changePath('gameDir', path), true, String(s.error))
+    await tick()
+    assert.equal(s.setupChecks?.[0]?.status, status)
+    assert.equal(s.tab, 'Settings')
+  }
+  assert.equal(s.calls.filter(c => c === 'pc_checks').length, 2)
+  assert.ok(!s.calls.includes('runtime_status'))
 })

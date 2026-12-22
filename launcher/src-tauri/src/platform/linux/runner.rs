@@ -99,7 +99,7 @@ impl Options {
             Runner::Wine => &self.wine_prefix,
             Runner::Proton => &self.proton_prefix,
         };
-        let inherited = env.value("VODKA_RUNNER").unwrap_or(OsStr::new("proton"));
+        let inherited = env.value("PULSE_RUNNER").unwrap_or(OsStr::new("proton"));
         let default = env.data()?.join(runner.name());
         let path = if !explicit.as_os_str().is_empty() {
             explicit.clone()
@@ -184,7 +184,7 @@ impl LaunchContext {
             }
         }
         env.0
-            .insert("VODKA_RUNNER".into(), opts.runner.name().into());
+            .insert("PULSE_RUNNER".into(), opts.runner.name().into());
         env.0.insert("WINEPREFIX".into(), prefix.into());
         for (key, value) in opts.overrides()? {
             env.0.insert(key.into(), value.into());
@@ -318,7 +318,7 @@ mod tests {
         std::fs::write(config.paths.game_dir.join(crate::config::GAME_EXE), b"").unwrap();
         let install = Install {
             scripts: root.join("linux"),
-            core: root.join("vodka.exe"),
+            core: root.join("pulse.exe"),
             shaders: root.join("shader-replace"),
         };
         let env = Environment(

@@ -4,6 +4,7 @@
 //! the user's cache directory (outside the repository).
 
 mod agility;
+mod batch_contexts;
 mod census;
 mod copyback;
 mod evidence;
@@ -75,15 +76,15 @@ fn tune_allocator() {
 }
 
 /// The build's identity (`build.rs` `build_id`), kept in the executable as
-/// `VODKA-BUILD-ID:<id>;` for the release script to check and logged at start.
+/// `PULSE-BUILD-ID:<id>;` for the release script to check and logged at start.
 #[used]
-static BUILD_ID: &str = concat!("VODKA-BUILD-ID:", env!("VODKA_BUILD_ID"), ";");
+static BUILD_ID: &str = concat!("PULSE-BUILD-ID:", env!("PULSE_BUILD_ID"), ";");
 
 #[derive(Parser)]
 #[command(
-    name = "vodka",
+    name = "pulse",
     version,
-    about = "VODKA - Run an Xbox Series title natively on Windows"
+    about = "PULSE - Run an Xbox Series title natively on Windows"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -216,7 +217,7 @@ enum Command {
         require_equal: bool,
     },
     /// Pre-warm the gameplay disk shader cache (`LARP_CACHE_DIR/shaders`)
-    /// using the exact same host device limits and cache key as `vodka run`.
+    /// using the exact same host device limits and cache key as `pulse run`.
     PrepareShaders {
         paths: Vec<PathBuf>,
         /// Match the console selected for gameplay.
@@ -267,7 +268,7 @@ enum Command {
     /// Show the paths the environment gives (`LARP_GAME_DIR`,
     /// `LARP_CACHE_DIR`, `LARP_DATA_DIR`) and check them.
     Config,
-    /// Configure the NVIDIA shader heap for VODKA.
+    /// Configure the NVIDIA shader heap for PULSE.
     /// Returns 0 on success, 1 on failure, 2 if administrator rights are
     /// required, or 3 if no NVIDIA driver settings are available.
     // VILauncher reports the hyphenated spelling (#668).
@@ -314,12 +315,12 @@ fn main() -> Result<()> {
         target_feature = "sse4.2",
         target_feature = "cmpxchg16b",
     ))]
-    std::hint::black_box("VODKA-CPU:x86-64-v3;");
+    std::hint::black_box("PULSE-CPU:x86-64-v3;");
     // Logs the whole marker so link-time optimisation cannot drop its text.
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         build = std::hint::black_box(BUILD_ID),
-        "vodka build"
+        "pulse build"
     );
     larp_tracy::thread_name("larp-main");
     larp_tracy::wait_for_profiler();
@@ -485,17 +486,17 @@ mod tests {
     #[test]
     fn digest_flags_are_paired() {
         for args in [
-            vec!["vodka", "translate", "--profile", "amd"],
-            vec!["vodka", "translate", "--promoted-only"],
-            vec!["vodka", "translate", "--reverse"],
-            vec!["vodka", "translate", "--digests", "out"],
-            vec!["vodka", "translate", "--digests", "out", "--profile", "amd", "--list"],
-            vec!["vodka", "translate", "--digests", "out", "--profile", "amd", "--pipelines"],
-            vec!["vodka", "shader-key", "--require-equal"],
+            vec!["pulse", "translate", "--profile", "amd"],
+            vec!["pulse", "translate", "--promoted-only"],
+            vec!["pulse", "translate", "--reverse"],
+            vec!["pulse", "translate", "--digests", "out"],
+            vec!["pulse", "translate", "--digests", "out", "--profile", "amd", "--list"],
+            vec!["pulse", "translate", "--digests", "out", "--profile", "amd", "--pipelines"],
+            vec!["pulse", "shader-key", "--require-equal"],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }
-        let args = ["vodka", "translate", "--digests", "out", "--profile", "amd"];
+        let args = ["pulse", "translate", "--digests", "out", "--profile", "amd"];
         assert!(matches!(Cli::try_parse_from(args).unwrap().command, Command::Translate {
             promoted_only: false, reverse: false, ..
         }));
@@ -507,7 +508,7 @@ mod tests {
 
     #[test]
     fn legacy_translate_dispatch_is_unchanged() {
-        let cli = Cli::try_parse_from(["vodka", "translate", "--list", "--pipelines"]).unwrap();
+        let cli = Cli::try_parse_from(["pulse", "translate", "--list", "--pipelines"]).unwrap();
         assert!(matches!(cli.command, Command::Translate {
             digests: None, profile: None, list: true, pipelines: true, ..
         }));
@@ -516,18 +517,18 @@ mod tests {
     #[test]
     fn nvprofile_answers_to_nv_profile_too() {
         for name in ["nvprofile", "nv-profile"] {
-            let cli = Cli::try_parse_from(["vodka", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let cli = Cli::try_parse_from(["pulse", name]).unwrap_or_else(|e| panic!("{name}: {e}"));
             assert!(matches!(cli.command, Command::Nvprofile), "{name}");
-            let help = Cli::try_parse_from(["vodka", name, "--help"]).err().expect("subcommand help");
+            let help = Cli::try_parse_from(["pulse", name, "--help"]).err().expect("subcommand help");
             assert_eq!(help.kind(), ErrorKind::DisplayHelp, "{name}");
-            assert!(help.to_string().contains("VODKA"), "{help}");
+            assert!(help.to_string().contains("PULSE"), "{help}");
         }
-        assert!(Cli::try_parse_from(["vodka", "nv_profile"]).is_err());
+        assert!(Cli::try_parse_from(["pulse", "nv_profile"]).is_err());
     }
 
     #[test]
     fn nvprofile_alias_is_visible_in_help() {
-        let help = Cli::try_parse_from(["vodka", "--help"]).err().expect("top-level help");
+        let help = Cli::try_parse_from(["pulse", "--help"]).err().expect("top-level help");
         assert_eq!(help.kind(), ErrorKind::DisplayHelp);
         let text = help.to_string();
         assert!(text.split_whitespace().any(|word| word == "nvprofile"), "{text}");

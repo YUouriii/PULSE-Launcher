@@ -12,7 +12,7 @@ The [lookup](../../scripts/regressions.mjs) prints each matching failure once, i
 
 Execution groups discovery by crate and target. Require exactly one matching libtest line and a named exact pass with one passed, zero failed and zero ignored. Exit 1 indicates a failed command, invalid transcript or empty selection. Exit 2 means executable checks passed with hardware or DXIL validation still unverified. Exit 0 requires all selected checks verified. This CLI runs no hardware sessions. Set LARP_DXIL to the release validator DLL for smoke checks. Without it the Rust fixture can skip validation.
 
-Build larp with the release DXC first or point VODKA_SHADER_REPLACE_DIR at the extracted package's shader-replace directory. The v072_cache_compat integration target checks format, key and replacement pins. The key integration target plus vendor, shader_cache and pipeline blob unit tests cover manifest parsing, policy parity, source fallback, digest keys and disk reuse accounting. Record actual profile hits and fallback separately. See [engineering lessons](../engineering/lessons.md).
+Build larp with the release DXC first or point PULSE_SHADER_REPLACE_DIR at the extracted package's shader-replace directory. The v072_cache_compat integration target checks format, key and replacement pins. The key integration target plus vendor, shader_cache and pipeline blob unit tests cover manifest parsing, policy parity, source fallback, digest keys and disk reuse accounting. Record actual profile hits and fallback separately. See [engineering lessons](../engineering/lessons.md).
 
 ## What failed
 

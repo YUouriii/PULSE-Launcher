@@ -103,7 +103,7 @@ export const regressions = [
     ['crates/larp-gpu/src/shader_cache.rs', 'crates/larp-gpu/src/pipeline/manifest.rs',
       'crates/larp-gpu/src/pipeline/blobs.rs', 'apps/larp/build.rs'], '',
     ['disk_formats', 'translation_inputs', 'pipeline_keys', 'replacement_inputs', 'shipped_replacements'],
-    'Check format and input pins. Set VODKA_SHADER_REPLACE_DIR for the staged package.',
+    'Check format and input pins. Set PULSE_SHADER_REPLACE_DIR for the staged package.',
     'Verify exact package inventory and a warm restart on the shipping driver.'),
   ...group('vendor', 'crates/larp-gpu/src/vendor.rs', ['crates/larp-gpu/src/shader_cache.rs'],
     'vendor::tests::', ['policy_lint_rejects_direct_vendor_checks', 'only_vendor_module_selects_host_policy',

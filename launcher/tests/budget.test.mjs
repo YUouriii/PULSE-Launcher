@@ -12,7 +12,7 @@ registerHooks({
     return next(specifier === './controls' ? specifier + '.ts' : specifier, context)
   },
 })
-const { evaluateConfigFit, fitHardware, fitSignature, trimEdits, presetAdvice } = await import('../src/budget.ts')
+const { evaluateConfigFit, evaluateRamFit, fitHardware, fitSignature, trimEdits, presetAdvice, int8Advice, suggestInt8 } = await import('../src/budget.ts')
 const cases = JSON.parse(readFileSync(new URL('budget-cases.json', import.meta.url)))
 const config = (launch = {}) => ({
   launch: { console: 'series-s', resolution: 'default', dlssPreset: 'default', dlssInt8: 'off', ...launch },
@@ -46,6 +46,27 @@ for (const c of cases) {
     }
   })
 }
+
+test('RAM estimate follows settings and judges against installed memory', () => {
+  const gpu = (ramBytes) => ({ arch: 'blackwell', vendorId: 0x10de, vramBytes: 8 * 2 ** 30, ramBytes })
+  const cfg = config()
+  assert.equal(evaluateRamFit({ ...gpu(undefined) }, cfg, {}), undefined)
+  const plain = evaluateRamFit(gpu(16 * 2 ** 30), cfg, {})
+  assert.equal(plain.verdict, 'fits')
+  assert.equal(plain.total_ram_gb, 16)
+  assert.equal(plain.segments.reduce((sum, s) => sum + s.gb, 0), plain.estimated_gb)
+  // Features add RAM; lower textures save it.
+  const loaded = evaluateRamFit(gpu(16 * 2 ** 30), cfg, { ...stacked })
+  assert.ok(loaded.estimated_gb > plain.estimated_gb)
+  const lower = evaluateRamFit(gpu(16 * 2 ** 30), cfg, { texture_detail: '2 levels down' })
+  assert.ok(lower.estimated_gb < plain.estimated_gb)
+  // The same settings on smaller machines.
+  assert.equal(evaluateRamFit(gpu(8 * 2 ** 30), cfg, {}).verdict, 'over')
+  assert.equal(evaluateRamFit(gpu(12 * 2 ** 30), cfg, {}).verdict, 'tight')
+  // Series X streams a larger pool than Series S.
+  const x = evaluateRamFit(gpu(16 * 2 ** 30), config({ console: 'series-x' }), {})
+  assert.ok(x.estimated_gb > plain.estimated_gb)
+})
 
 test('trim and undo contain only affected controls and skip inactive features and pinned settings', () => {
   const cfg = config({ console: 'series-x', dlssPreset: 'M' })
@@ -180,7 +201,7 @@ function fixture() {
     config: config({ console: 'series-x', dlssPreset: 'M' }), hardware: ampere, hardwarePending: false,
     isNvidiaGpu: () => true, dlssFgStackState: () => ({}), t: String, refreshSettingsViewPreservingFocus() {},
     settingValue: key => app.pendingSettingWrites[key] ?? app.values[key] ?? 'default',
-    settingsLoaded: true, values: { ...stacked }, pendingSettingWrites: {}, writes: [], evaluateConfigFit, trimEdits, fitHardware, fitSignature,
+    settingsLoaded: true, values: { ...stacked }, pendingSettingWrites: {}, writes: [], evaluateConfigFit, evaluateRamFit, outputSize, trimEdits, fitHardware, fitSignature,
     tx: (key, ...params) => key.replace(/\{(\d+)\}/g, (_, index) => params[index]), icons: { close: 'X' },
     getLanguage: () => 'en', updateQuickGraphics() {}, saveConfig: async () => {},
     flushSettingWrites() { app.writes.push(app.pendingSettingWrites); app.pendingSettingWrites = {} },
@@ -198,6 +219,18 @@ test('the VRAM card holds the over-budget warning and compute advice, the headli
   assert.match(app.renderFitBar(fit), /Likely too much.*Try preset K/s)
   assert.match(app.renderFitHint(fit), /trim-fit/)
   assert.doesNotMatch(app.renderFitHint(fit), /Likely too much/)
+})
+
+test('INT8 is suggested only for Ray Reconstruction on an RTX 20 or 30 that does not use it', () => {
+  const launch = config().launch
+  assert.ok(suggestInt8(launch, ampere, 'on', false))
+  assert.ok(suggestInt8(launch, { ...ampere, arch: 'turing' }, 'on', false))
+  assert.ok(!suggestInt8(launch, ampere, 'off', false))
+  assert.ok(!suggestInt8(launch, ampere, 'default', false))
+  assert.ok(!suggestInt8(launch, ampere, 'on', true), 'the add-on is for Windows')
+  assert.ok(!suggestInt8({ ...launch, dlssInt8: 'auto-precision' }, ampere, 'on', false))
+  for (const arch of ['ada', 'blackwell', 'rdna3', 'unknown']) assert.ok(!suggestInt8(launch, { ...ampere, arch }, 'on', false), arch)
+  assert.ok(!suggestInt8(launch, undefined, 'on', false))
 })
 
 test('the VRAM card lists what uses VRAM biggest first and opens only on request', () => {
@@ -220,6 +253,21 @@ test('a partial trim leaves the warning in the meter and the confirmation with U
   assert.match(app.renderFitHint(), /Graphics settings trimmed\..*undo-fit/s)
   assert.doesNotMatch(app.renderFitHint(), /trim-fit/)
   assert.doesNotMatch(app.renderFitHint(), /Likely too much/)
+})
+
+test('a trim turns Ray Reconstruction off before it lowers the preset', () => {
+  const app = fixture()
+  app.config = config({ resolution: '3840x2160' })
+  app.values = {}
+  app.applyGraphicsPreset('quality')
+  Object.assign(app.values, { ray_reconstruction: 'on', frame_generation: 'off' })
+  assert.equal(app.currentFit().verdict, 'over')
+  const before = structuredClone(app.values)
+  app.handleFitAction('trim-fit')
+  assert.notEqual(app.currentFit().verdict, 'over')
+  assert.deepEqual(app.values, { ...before, ray_reconstruction: 'off' })
+  app.handleFitAction('undo-fit')
+  assert.deepEqual(app.values, before)
 })
 
 test('an untouched partial tier trim keeps Undo even with more granular trims available', () => {
@@ -260,7 +308,7 @@ test('changing console after a Pro trim discards all Pro detail Undo fields', as
     app.values = {}
     app.config = config({ resolution: '2560x1440' })
     app.applyConsoleProfile('ps5-pro')
-    app.applyGraphicsPreset('quality')
+    app.applyGraphicsPreset('balanced')
     app.handleFitAction('trim-fit')
     assert.equal(app.activeConsoleProfile(), 'series-x')
     assert.match(app.renderFitHint(), /undo-fit/)
@@ -400,6 +448,11 @@ test('only a matching run narrows the range and reports pressure', () => {
     peakUsedMb: 6144, medianBudgetMb: 6900, maxPressureLevel: 1, overTargetSamples: 1, totalSamples: 100 }
   assert.match(bar(), /About 5\.4-5\.7 GB of ~6\.7 GB/)
   assert.match(bar(), /Last run: 6\.0 GB peak of 6\.7 GB \(no memory slowdowns\)/)
+  delete app.vramObserved.neuralRenderingPasses
+  assert.match(bar(), /Last run/)
+  app.values.neural_rendering_passes = '2x'
+  assert.doesNotMatch(bar(), /Last run/)
+  delete app.values.neural_rendering_passes
   app.vramObserved.overTargetSamples++
   assert.match(bar(), /memory pressure seen/)
   app.vramObserved.overTargetSamples = 0
@@ -426,7 +479,7 @@ test('VRAM labels and all structured reasons are translated across the 13 catalo
   const files = readdirSync(locales).filter(file => file.endsWith('.ts'))
   assert.equal(files.length, 13)
   const keys = ['Approx. VRAM fit', 'About {0}-{1} GB of ~{2} GB', 'Heavy VRAM', 'Experimental', 'Trim to fit', 'Undo',
-    'Graphics settings trimmed.', 'Dismiss', presetAdvice,
+    'Graphics settings trimmed.', 'Dismiss', presetAdvice, int8Advice,
     'Fits.', 'Fits. Full texture detail.', 'Fits. Distant textures may soften in busy areas.', 'PS5 Pro detail',
     'Likely too much for this GPU. Expect stutter or softer textures.',
     'Last run: {0} GB peak of {1} GB (no memory slowdowns)', 'Last run: {0} GB peak of {1} GB (memory pressure seen)',
@@ -449,6 +502,7 @@ test('profile operations refresh fit and drop Trim Undo even for identical setti
     const values = { ...app.values }
     const calls = []
     Object.assign(app, {
+      dropdownTarget: field => field,
       boot: {}, settingsRequest: 7, settingsLoaded: false,
       updateChrome() {}, el() {}, document: { querySelectorAll: () => [] },
       flushPendingWrites: async () => { calls.push('flush') },
@@ -479,6 +533,18 @@ test('Auto uses monitor pixels, prefers matching aspect, and feeds the same budg
     [3840, 2160, '2560x1440', '3840x2160'],
     [3440, 1440, '2560x1440', '3440x1440'],
     [2880, 1800, '1920x1200', '2560x1600'],
+    [5120, 2160, '2560x1440', '3840x2160'],
+    [5120, 1440, '2560x1440', '3440x1440'],
+    [3840, 1600, '2560x1440', '3440x1440'],
+    [3840, 1080, '1920x1080', '1920x1080'],
+    [2880, 1920, '2560x1440', '2560x1600'],
+    [2560, 1080, '1920x1080', '1920x1080'],
+    [2160, 1440, '1920x1200', '1920x1200'],
+    [1600, 1200, '1280x800', '1280x800'],
+    [1600, 900, '1280x720', '1280x720'],
+    [1440, 1080, '1280x800', '1280x800'],
+    [1440, 900, '1280x800', '1280x800'],
+    [1280, 960, '1280x800', '1280x800'],
     [1366, 768, '1280x720', '1280x720'],
     [1024, 600, '1280x720', '1280x720'],
   ]) {
@@ -556,7 +622,7 @@ test('tier Undo skips manual draw, LOD, crowd and traffic edits, including pendi
   app.handleFitAction('undo-fit')
   assert.equal(app.activeConsoleProfile(), 'ps5-pro')
   assert.equal(app.values.texture_detail, 'full')
-  assert.equal(app.values.upscaler_mode, 'quality')
+  assert.equal(app.values.upscaler_mode, 'native')
   assert.equal(app.writes.at(-1).draw_scale, '80%')
   for (const [key, value] of Object.entries(edits)) {
     assert.equal(app.values[key], value)
@@ -580,7 +646,7 @@ test('Undo disappears after all actual trim changes are replaced, even if the ti
 
 test('Trim simulates whole profile and tier steps and restores both with one Undo', () => {
   for (const [gb, resolution, profile, tier] of [
-    [9, 'default', 'series-x', 'quality'],
+    [9, 'default', 'series-s', 'quality'],
     [8, 'default', 'series-s', 'quality'],
     [8, '3840x2160', 'series-s', 'max-fps'],
   ]) {

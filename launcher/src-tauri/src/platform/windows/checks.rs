@@ -134,9 +134,13 @@ fn adapter_facts(
 }
 
 #[cfg(windows)]
-pub(crate) fn facts() -> Facts {
+pub(crate) fn facts(runner: Option<&Path>) -> Facts {
     use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
-    let fit = |card: &super::hardware::Adapter| super::dxr::host_fit((card.luid.LowPart, card.luid.HighPart));
+    // The game's own D3D12 runtime decides what its host device can do.
+    let agility = runner.and_then(super::dxr::agility_dir);
+    let fit = |card: &super::hardware::Adapter| {
+        super::dxr::host_fit((card.luid.LowPart, card.luid.HighPart), agility.as_deref())
+    };
     let mut facts = adapter_facts(super::hardware::adapters(), fit, live_hags);
     // SAFETY: GlobalMemoryStatusEx fills the sized memory structure.
     unsafe {
@@ -228,7 +232,7 @@ pub(crate) fn check_nvprofile(facts: &Facts, exe: &Path, root: &Path) -> Option<
 pub(crate) fn nvprofile_check(code: Option<i32>) -> Check {
     let title = "NVIDIA shader cache profile";
     match code {
-        Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets)."),
+        Some(0) => Check::new("nvprofile", title, Status::Ok, "The driver's shader heap is raised for pulse.exe (fewer 0x887A0005 device resets)."),
         Some(2) => Check::new("nvprofile", title, Status::Warn, "The driver's shader heap is at its default 512 MB: 8 GB cards can hit 0x887A0005 device resets.")
             .fix("Apply NVIDIA profile", true, false),
         _ => Check::new("nvprofile", title, Status::Info, "Could not be checked."),
@@ -335,7 +339,7 @@ pub(crate) fn check_gpu_preference(facts: &Facts, exe: &Path) -> Option<Check> {
 }
 
 pub(crate) fn gpu_pref_check(value: Option<&str>) -> Check {
-    let title = "GPU used by vodka.exe";
+    let title = "GPU used by pulse.exe";
     let Some(value) = value else {
         return Check::new("gpupref", title, Status::Info, "Could not be checked.");
     };
@@ -499,10 +503,9 @@ const REMAPPERS: &[(&str, &str)] = &[
     ("joytokey.exe", "JoyToKey"),
     ("antimicrox.exe", "AntiMicroX"),
 ];
-const OVERLAYS: &[(&str, &str)] = &[
-    ("rtss.exe", "RivaTuner Statistics Server"),
-    ("msiafterburner.exe", "MSI Afterburner"),
-];
+/// MSI Afterburner draws its on-screen display through RivaTuner Statistics
+/// Server, so Afterburner alone (overclocking, fan curves) hooks nothing.
+const OVERLAYS: &[(&str, &str)] = &[("rtss.exe", "RivaTuner Statistics Server")];
 
 pub(crate) fn running(list: &[(&str, &'static str)], procs: &[String]) -> Vec<&'static str> {
     let mut found: Vec<&'static str> = list
@@ -522,7 +525,7 @@ pub(crate) fn check_controllers(procs: &[String]) -> Check {
             "remappers",
             title,
             Status::Ok,
-            "None running. If buttons still feel swapped, turn off Steam Input for VODKA (when added to Steam) and the controller's own remap app (e.g. SCUF).",
+            "None running. If buttons still feel swapped, turn off Steam Input for PULSE (when added to Steam) and the controller's own remap app (e.g. SCUF).",
         )
     } else {
         Check::new(
@@ -530,7 +533,7 @@ pub(crate) fn check_controllers(procs: &[String]) -> Check {
             title,
             Status::Warn,
             format!(
-                "{} running: it can swap triggers and bumpers or send each button twice. Close it while playing (VODKA reads Xbox, PlayStation and most pads directly).",
+                "{} running: it can swap triggers and bumpers or send each button twice. Close it while playing (PULSE reads Xbox, PlayStation and most pads directly).",
                 found.join(", ")
             ),
         )
@@ -603,7 +606,8 @@ pub(crate) fn check_dxr(facts: &Facts, exe: Option<&Path>) -> Option<Check> {
     if facts.gpu.is_empty() {
         return None;
     }
-    let tier = host_tier(facts, super::dxr::query_tier);
+    let agility = exe.and_then(super::dxr::agility_dir);
+    let tier = host_tier(facts, |luid| super::dxr::query_tier(luid, agility.as_deref()));
     let text = exe.and_then(Path::to_str);
     let drs = match (facts.vendor, exe) {
         (0x10de, Some(exe)) => super::dxr::read(exe),
@@ -611,7 +615,7 @@ pub(crate) fn check_dxr(facts: &Facts, exe: Option<&Path>) -> Option<Check> {
     };
     // The mode the game is actually started with, not the stored setting.
     let dxr = classify(RtMode::from_config(crate::process::LAUNCH_RT), tier, &drs);
-    let stamped = || exe.is_some_and(super::review::vodka_runner);
+    let stamped = || exe.is_some_and(super::review::pulse_runner);
     // An unreadable restore point, or one another runner still needs,
     // blocks a new repair here as it would in the helper.
     let backup = super::dxr::load_backup();
@@ -626,13 +630,13 @@ pub(crate) fn check_dxr(facts: &Facts, exe: Option<&Path>) -> Option<Check> {
     let restore = text.is_some_and(|t| backup.as_ref().ok().and_then(Option::as_ref).is_some_and(|b| b.restorable(t, &drs)));
     let app = exe
         .and_then(Path::file_name)
-        .map_or_else(|| "vodka.exe".into(), |n| n.to_string_lossy().into_owned());
+        .map_or_else(|| "pulse.exe".into(), |n| n.to_string_lossy().into_owned());
     Some(dxr_check(&dxr, &facts.gpu, &app, &drs, repair, restore))
 }
 
 /// Every check, for the launcher's config and the settings it read.
 pub(crate) fn run_checks(config: &Config, root: &Path, console: &str, texture: &str) -> Vec<Check> {
-    let facts = facts();
+    let facts = facts(setup_runner(&config.paths.larp_exe).ok());
     let procs = processes();
     let mut checks = vec![check_gpu(&facts)];
     checks.extend(check_driver(&facts));
@@ -703,7 +707,7 @@ pub(crate) fn apply(id: &str, config: &Config, root: &Path) -> Result<String> {
         }
         SetupFix::GpuPref(exe) => {
             set_gpu_pref_high(exe).context("Windows refused the GPU preference.")?;
-            Ok("vodka.exe now runs on the High performance GPU.".into())
+            Ok("pulse.exe now runs on the High performance GPU.".into())
         }
         SetupFix::Shaders => crate::pcsetup::shaders::clean_shaders(config, root),
     }

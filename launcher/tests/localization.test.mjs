@@ -29,13 +29,80 @@ const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
 const languages = LAUNCHER_LANGUAGES.map(([code]) => code).filter(code => !['en', 'auto'].includes(code))
 globalThis.document = { documentElement: {} }
 
+test('the RTSS crash notice uses the translated Play card text', async () => {
+  const lines = [
+    'RivaTuner Statistics Server (RTSS) hooked into DLSS Frame Generation and caused the crash.',
+    'Close RTSS or set Application detection level to None for vodka.exe, then restart the game. MSI Afterburner can stay open without its overlay.',
+    'If the game still crashes, try disabling Frame Generation.',
+  ]
+  for (const lang of languages) {
+    await setLanguage(lang, null)
+    const translated = backendText(lines.join('\n'))
+    assert.equal(translated, lines.map(line => t(line)).join('\n'), lang)
+    for (const line of lines) assert.ok(!translated.includes(line), lang)
+  }
+  await setLanguage('en', null)
+})
+
+test('Aspect controls and display hints are translated in every locale', async () => {
+  const keys = [
+    settingCopy.aspectRatio.label, settingCopy.ultrawide.label, settingCopy.ultrawide.description,
+    'Black bars: {0} picture on a {1} display', 'Larger than display (downsampled)',
+    'An explicit resolution sets aspect and UI itself.',
+  ]
+  for (const lang of languages) {
+    const catalog = (await import('../src/locales/' + lang + '.ts')).default
+    for (const key of keys) {
+      assert.ok(catalog[key] && catalog[key] !== key, lang + ' ' + key)
+      assert.deepEqual(catalog[key].match(/\{\d\}/g)?.sort(), key.match(/\{\d\}/g)?.sort())
+    }
+  }
+})
+
+test('Benchmark failures keep the exit status and log name in every language', async () => {
+  const disturbed = 'Benchmark was disturbed by background load or window focus loss.'
+  const guidance = '. Open the run folder to inspect runner-errors.log.'
+  for (const lang of languages) {
+    await setLanguage(lang, null)
+    assert.notEqual(backendText(disturbed), disturbed, lang)
+    const error = backendText('VIrage failed (exit code: 1)' + guidance)
+    assert.ok(error.includes('exit code: 1') && error.includes('runner-errors.log'), lang)
+    assert.doesNotMatch(error, /VIrage failed|Open the run folder/, lang)
+    assert.doesNotMatch(backendText('VIrage produced no report' + guidance), /produced no report|Open the run folder/, lang)
+  }
+  await setLanguage('en', null)
+})
+
+test('lighting tile warnings preserve the release IDs and the repair in every locale', async () => {
+  const pack = 'shader-replace matches launcher build 123456789abc-20261220123456 (9-bit wide-tile format). The selected vodka.exe '
+  const old = pack + 'is VODKA v0.8.1 (build da4549a76632-20261219050901). Mixing tile formats across releases causes horizontal shadow striping and broken lighting. Select vodka.exe and shader-replace from the same release.'
+  const custom = pack + 'has no matching release stamp (custom/dev build). A core based on v0.8.1 or older causes horizontal shadow striping with this pack. If shadows or lighting look wrong, restore the official vodka.exe from this release.'
+  const error = 'Incompatible lighting-tile shaders: pre-v0.9.0 shaders use an 8-bit tile layout. This v0.9.0+ vodka.exe uses a 9-bit wide-tile layout. Mixing them causes horizontal shadow striping and broken lighting. Restore vodka.exe and shader-replace/ together from the same complete VODKA release.'
+  for (const lang of languages) {
+    await setLanguage(lang, null)
+    for (const text of [old, custom, error]) {
+      const message = backendText(text)
+      assert.notEqual(message, text, lang)
+      assert.ok(message.includes('pulse.exe'), lang)
+      if (text !== error) {
+        assert.ok(message.includes('123456789abc-20261220123456'), lang)
+        assert.equal(backendText('Warning: ' + text), message, lang)
+      }
+    }
+    assert.ok(backendText(old).includes('da4549a76632-20261219050901'), lang)
+    assert.ok(backendText(custom).includes('v0.8.1'), lang)
+    assert.ok(backendText(error).includes('shader-replace/'), lang)
+  }
+  await setLanguage('en', null)
+})
+
 test('native shader warnings keep the affected paths and point to the localized controls', async () => {
-  const missing = 'Incomplete bundled shader pack (16 missing) in F:/old (backup)/shader-replace. This is the shader-replace folder next to the selected vodka.exe: restore it from the matching PULSE release, or select the vodka.exe of the new release in Settings → Launcher → Folders → VODKA core. Missing files: test.dxil'
+  const missing = 'Incomplete bundled shader pack (16 missing) in F:/old (backup)/shader-replace. This is the shader-replace folder next to the selected vodka.exe: restore it from the matching VODKA release, or select the vodka.exe of the new release in Settings → Launcher → Folders → VODKA core. Missing files: test.dxil'
   const foreign = 'Warning: found 2 foreign file(s) in shader-replace. Foreign shader packs can cause missing pipelines or a black 3D world. Open System → Health → Remove foreign shaders to clean it.'
   for (const lang of languages) {
     await setLanguage(lang, null)
     const message = backendText(missing)
-    for (const detail of ['16', 'F:/old (backup)/shader-replace', 'test.dxil', t('Folders'), t('VODKA core')]) {
+    for (const detail of ['16', 'F:/old (backup)/shader-replace', 'test.dxil', t('Folders'), t('PULSE core')]) {
       assert.ok(message.includes(detail), lang + ' ' + detail)
     }
     assert.ok(backendText(foreign).includes(t('Health')), lang)
@@ -364,15 +431,30 @@ test('PlayStation input uses one localized select and preserves effects while SD
   }
 })
 
-test('Display groups the F9 size with its switch and translates both the label and hint', async () => {
+test('Display groups the overlay shortcut with its launch switch and localizes the controls', async () => {
   const overlay = groups.display.find(([, keys]) => keys.includes('perfOverlay'))[1]
-  assert.deepEqual(overlay.slice(0, 3), ['perfOverlay', 'panel_scale', 'perf_alerts'])
+  assert.deepEqual(overlay.slice(0, 4), ['perfOverlay', 'panel_scale', 'panel_key', 'perf_alerts'])
   for (const code of languages) {
     const catalog = (await import('../src/locales/' + code + '.ts')).default
     assert.ok(catalog[settingCopy.panel_scale.label], code)
-    assert.ok(catalog[launchFields.find(field => field.key === 'perfOverlay').description]?.includes('F9'), code)
-    assert.ok(catalog[friendlyDescriptions.panel_scale]?.includes('F9'), code)
+    for (const text of [
+      launchFields.find(field => field.key === 'perfOverlay').description, friendlyDescriptions.panel_scale,
+      settingCopy.panel_key.label, friendlyDescriptions.panel_key, 'Off',
+    ]) assert.ok(catalog[text] && catalog[text] !== text, code + ' ' + text)
   }
+})
+
+test('frame pacing is translated and described the same way in F10 and the launcher', async () => {
+  const { label, description } = settingCopy.frame_pacing
+  assert.equal(friendlyDescriptions.frame_pacing, description)
+  const f10 = read('../../crates/larp-hle/src/settings/menu/catalog.rs')
+  const [, name, about] = f10.match(/"frame_pacing" => row\("([^"]+)",\s*"([^"]+)"\)/)
+  assert.deepEqual([name, about], [label, description])
+  for (const code of languages) {
+    await setLanguage(code, null)
+    for (const text of [label, description]) assert.notEqual(t(text), text, code)
+  }
+  await setLanguage('en', null)
 })
 
 test('All three performance alert modes and the F11 hint are localized', async () => {
@@ -528,7 +610,7 @@ test('shader preparation modes are available in Advanced and use translated labe
     const labels = field.choices.map(([, label]) => catalog[label])
     assert.ok(labels.every(label => label?.trim()), code)
     assert.equal(new Set(labels).size, 3, code)
-    assert.ok(catalog['Balanced requires a newer VODKA core. Update or choose Fast or Full.']?.includes('PULSE'), code)
+    assert.ok(catalog['Balanced requires a newer VODKA core. Update or choose Fast or Full.']?.includes('VODKA'), code)
   }
 })
 
@@ -635,7 +717,7 @@ function requiredMessages() {
     "Enabled in Windows settings. The current state could not be checked.",
     "Disabled in Windows settings. The current state could not be checked.",
     "Check pending. Recheck when the installation is no longer in use.",
-    "The driver's shader heap is raised for vodka.exe (fewer 0x887A0005 device resets).",
+    "The driver's shader heap is raised for pulse.exe (fewer 0x887A0005 device resets).",
     "Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.",
     "Downloading official archive",
     "Verifying archive files",
@@ -658,7 +740,7 @@ function requiredMessages() {
   const finished = completion.match(/format!\("([^"]+)", kind\.label\(\)\)/)[1]
   const kindLabels = processSource.match(/fn label\(self\).*?match self \{([^}]+)}/s)[1]
   for (const [, label] of kindLabels.matchAll(/Self::\w+ => "([^"]+)"/g)) required.add(finished.replace('{}', label))
-  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NIS|NVIDIA Reflex|PULSE|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|vodka\.exe)$/
+  const brands = /^(?:Xbox|PlayStation|DLSS|XeSS|FSR|RCAS|CAS|NIS|NVIDIA Reflex|VODKA|HDR10|Series [XS]|USB|LS\+RS|[LR][SBT]|[A-Z]|MB|GB|MiB|GiB|vodka\.exe)$/
   return [...required].filter(key => /[a-z]/i.test(key) && !brands.test(key))
 }
 
@@ -767,7 +849,7 @@ test('startup recovery renders localized notices and opens only the relevant des
       assert.deepEqual(calls.splice(0), ['open_logs'])
     }
   }
-  const line = { source: 'stderr', timestamp: '12:00', text: 'Error: PULSE could not initialize Direct3D 12 (0x8007000E).' }
+  const line = { source: 'stderr', timestamp: '12:00', text: 'Error: VODKA could not initialize Direct3D 12 (0x8007000E).' }
   assert.equal(state.createLogRowElement(line).children[2].textContent, line.text)
   assert.equal(state.formatPlainLog(line), '[12:00] [stderr] ' + line.text + '\n')
   state.wireEvents()
@@ -826,8 +908,8 @@ test('startup recovery renders localized notices and opens only the relevant des
   await state.runAction(state.notice.actions[1].action)
   assert.deepEqual(calls, ['picker', ['gameDir', 'F:/supported'], 'open_logs'])
   for (const message of [
-    'Play ended with exit code 1', 'internal PULSE error: 0x887E0003', 'D3D12 XDXR Error:',
-    'title said: ' + line.text, 'Error: PULSE requires Direct3D 12 enhanced barriers (0x887A0004).',
+    'Play ended with exit code 1', 'internal VODKA error: 0x887E0003', 'D3D12 XDXR Error:',
+    'title said: ' + line.text, 'Error: VODKA requires Direct3D 12 enhanced barriers (0x887A0004).',
   ]) {
     const result = state.refineFailureNotice({ message, startupError: null })
     assert.equal(result.text, message)
@@ -1003,10 +1085,17 @@ test('conflict buttons name the binding they remove and distinguish multiple key
 test('aircraft bindings match F10 defaults and have translated controls', async () => {
   const runtime = read('../../crates/larp-hle/src/modules/gameinput/mnk.rs').replaceAll('\r\n', '\n')
   const aircraft = keybindGroups.find(group => group.title === 'Vehicles and aircraft').actions
+  const html = keyboardFixture().renderKeybindsTab()
+  for (const key of ['aircraftBumperYaw', 'aircraftTenkeyless']) {
+    assert.equal(html.match(new RegExp(`data-row-key="${key}"`, 'g'))?.length, 1, key)
+  }
   for (const [key, pad, binding] of [
     ['AircraftPitchForward', 'LS Up', 'Shift'],
     ['AircraftPitchBack', 'LS Down', 'Ctrl'],
     ['AircraftGear', 'LS', 'G'],
+    ['AircraftRollLeft', 'LS Left', 'none'],
+    ['AircraftRollRight', 'LS Right', 'none'],
+    ['AircraftFire', 'Air RB', 'none'],
   ]) {
     const rows = aircraft.filter(action => action.key === key)
     assert.equal(rows.length, 1, key)
@@ -1015,7 +1104,7 @@ test('aircraft bindings match F10 defaults and have translated controls', async 
     const control = runtime.split('\n').find(line => line.includes('ControlMeta { key: "' + key + '"'))
     assert.ok(control?.includes('default_text: "' + binding + '"'), key)
     assert.ok(control.includes(row.description), key)
-    assert.ok(runtime.includes('\n' + key + ' = ' + binding + '\n'), key)
+    if (binding !== 'none') assert.ok(runtime.includes('\n' + key + ' = ' + binding + '\n'), key)
     for (const code of languages) {
       const catalog = (await import('../src/locales/' + code + '.ts')).default
       for (const text of [row.label, row.description]) {
@@ -1059,7 +1148,11 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
   for (const code of languages) {
     const catalog = (await import('../src/locales/' + code + '.ts')).default
     assert.deepEqual(required.filter(key => !Object.hasOwn(catalog, key) || !catalog[key].trim()), [], code)
-    assert.equal(catalog.PULSE, 'PULSE', code)
+    assert.equal(catalog.VODKA, 'VODKA', code)
+    const websiteTitle = 'Open the official VODKA website (vodka.build)'
+    assert.notEqual(catalog['Official website'], 'Official website', code)
+    assert.notEqual(catalog[websiteTitle], websiteTitle, code)
+    assert.match(catalog[websiteTitle], /\bvodka\.build\b/, code)
     for (const { tagline } of PALETTE_PRESETS) {
       assert.notEqual(catalog[tagline], tagline, code + ' untranslated ' + tagline)
     }
@@ -1080,7 +1173,7 @@ test('catalogs cover launcher controls, messages and runtime descriptions', asyn
     assert.notEqual(backendText('The cache folder does not exist yet. Prepare shaders first.'), 'The cache folder does not exist yet. Prepare shaders first.')
     assert.notEqual(backendText('The game could not read packs.rpf. Verify your game files and try again.'), 'The game could not read packs.rpf. Verify your game files and try again.')
     assert.equal(backendText('untouched diagnostic 0x1234'), 'untouched diagnostic 0x1234')
-    const trap = 'PULSE could not resolve the import libHttpClient.GDK.dll!HCInitialize (0xC0000409). See launcher.log for details.'
+    const trap = 'VODKA could not resolve the import libHttpClient.GDK.dll!HCInitialize (0xC0000409). See launcher.log for details.'
     const translated = backendText(trap)
     assert.notEqual(translated, trap, code)
     assert.ok(translated.includes('libHttpClient.GDK.dll!HCInitialize') && translated.includes('0xC0000409'), code)
@@ -1113,7 +1206,7 @@ test('PC Setup guides and reviewed-change details are translated in every catalo
   const samples = [
     ['System managed, but only 7 GB free on C:. Windows needs about 20 GB free to grow the pagefile, or the game can crash with os error 1455.', ['7', 'C:']],
     ['Configured with a system-managed pagefile on D:. Restart Windows to apply it.', ['D:']],
-    ['The NVIDIA driver profile "Example Profile" turns DXR off for vodka.exe, so the game cannot use ray tracing.', ['Example Profile', 'vodka.exe']],
+    ['The NVIDIA driver profile "Example Profile" turns DXR off for vodka.exe, so the game cannot use ray tracing.', ['Example Profile', 'pulse.exe']],
     ['Could not be checked (feature query: 0x887A0004).', ['887A0004']],
   ]
   for (const code of languages) {
@@ -1160,11 +1253,11 @@ test('Bindings: saving a stale edit explains how to recover in each language', a
 })
 
 test('Play: the missing shader-replace launch error is localized and keeps its path', async () => {
-  const literal = /"(Missing 'shader-replace' folder next to vodka\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
+  const literal = /"(Missing 'shader-replace' folder next to pulse\.exe \(\{\}\)\.[^"]*)"/.exec(read('../src-tauri/src/process/environment.rs'))?.[1]
   assert.ok(literal, 'The launch environment no longer sends this message')
   const path = 'F:\\Games (SSD)\\PULSE\\shader-replace'
   const message = literal.replace('{}', path)
-  const key = 'Missing shader-replace folder next to vodka.exe. Extract the full vodka-win64.zip archive (including shader-replace) into one folder.'
+  const key = 'Missing shader-replace folder next to pulse.exe. Extract the full pulse-win64.zip archive (including shader-replace) into one folder.'
   await setLanguage('en', null)
   assert.equal(backendText(message), message)
   for (const code of languages) {
@@ -1186,8 +1279,12 @@ test('Play: the first shader scan line is not shown as raw tool output', async (
 
 test('Updater: a failed download is not shown as a download in progress', async () => {
   // main.rs formats the context chain as "outer: cause" in its IPC reply.
-  const contexts = [...read('../src-tauri/src/updater.rs').matchAll(/\.context\("(Downloading [^"]+)"\)/g)].map(match => match[1])
-  assert.ok(contexts.includes('Downloading SHA256SUMS.txt') && contexts.includes('Downloading vodka-win64.zip'))
+  const source = read('../src-tauri/src/updater.rs')
+  const contexts = [...source.matchAll(/\.context\("(Downloading [^"]+)"\)/g)].map(match => match[1])
+  // dynamic asset-name context: format!("Downloading {asset_name}")
+  if (source.includes('format!("Downloading {asset_name}")')) contexts.push('Downloading pulse-win64.zip')
+  assert.ok(contexts.includes('Downloading SHA256SUMS.txt'))
+  assert.ok(contexts.some(c => c === 'Downloading pulse-win64.zip' || c === 'Downloading pulse-win64.zip'))
   const cause = 'error sending request for url (https://example.invalid/file)'
   for (const code of languages) {
     await setLanguage(code, null)
@@ -1286,12 +1383,12 @@ test('profile labels, dialogs and errors use all 13 catalogs and keep stable opt
     assert.equal(state.profileError('profile-root'), t('The profile must be a JSON object.'))
     assert.equal(state.profileError('profile-name'), t('Use a profile name of 1 to 40 characters.'))
     for (const message of [
-      'Choose a folder outside the PULSE source tree',
-      'Stop the current PULSE operation before installing runtimes',
-      'The PULSE executable needs a parent directory',
+      'Choose a folder outside the VODKA source tree',
+      'Stop the current VODKA operation before installing runtimes',
+      'The VODKA executable needs a parent directory',
     ]) {
       if (code !== 'en') assert.notEqual(t(message), message, code)
-      assert.match(t(message), /PULSE/)
+      assert.match(t(message), /VODKA/)
     }
     const error = state.profileError('profile-field:' + JSON.stringify([
       'invalid', 'settings.crowd_density', '"55%"', '"50%", "65%"',

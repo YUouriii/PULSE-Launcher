@@ -1071,7 +1071,7 @@ impl Module {
     /// Protect both the strict dataflow cone and local operations that can
     /// produce or consume non-finite values from `fast` and `FMad` contraction.
     pub(super) fn strict_fp_insts(&self) -> Vec<bool> {
-        // Cone split adapted from Arkenoz's vodka PR #1141 (1dad346e).
+        // Cone split adapted from Arkenoz's pulse PR #1141 (1dad346e).
         // The walk uses the strict bit as its visited marker. Setting it for
         // local guards first would stop the walk before their operands.
         let mut strict = self.strict_fp_cone();
@@ -1455,7 +1455,7 @@ impl Module {
         live
     }
 
-    /// VGLALALA, vodka-rdna #164 (cool_fox): bypass empty join edges
+    /// VGLALALA, upstream #164 (cool_fox): bypass empty join edges
     /// before repairing latches. A second edge from the same block could
     /// carry a different phi value, so leave that triangle intact.
     pub fn skip_empty_edges(&mut self) {

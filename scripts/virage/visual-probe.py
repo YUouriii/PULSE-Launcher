@@ -543,7 +543,7 @@ def preflight(args):
     verify_suite(args.suite, args.virage)
     pkg = proof.read(args.inventory)
     proof.verify_package(pkg, args.executable.parent)
-    proof.require(args.executable.name == "vodka.exe" and
+    proof.require(args.executable.name == "pulse.exe" and
                   not any(x.lower().endswith("-60fps-play") for x in args.executable.resolve().parts),
                   "stage a clean private package")
     for f in pkg["files"]:
@@ -580,7 +580,7 @@ def seal(args, snapshot, root, started, identity, status):
     rows = telemetry.records(root, log_refs)
     effective = rows[0]["settings"]
     status["profileLock"] = snapshot["profileLock"]
-    proof.check_profile(snapshot["profileLock"], effective, "rain" if args.track == "vodka-rain-gate" else None)
+    proof.check_profile(snapshot["profileLock"], effective, "rain" if args.track == "pulse-rain-gate" else None)
     p = dict(runId=root.name, pid=identity["pid"], processStartUtc=identity["processStartUtc"],
              role=args.role, mode="visual" if args.visual else "scored", startedUtc=started,
              endedUtc=proof.now(), exitCode=status["gameExit"], cacheInstanceId=args.parent.name,
@@ -610,20 +610,20 @@ def seal(args, snapshot, root, started, identity, status):
 
 def idle():
     subprocess.run(["powershell.exe", "-NoProfile", "-Command",
-                    "if (Get-Process 'vodka*','larp*' -ErrorAction SilentlyContinue) { exit 2 }"], check=True)
+                    "if (Get-Process 'pulse*','larp*' -ErrorAction SilentlyContinue) { exit 2 }"], check=True)
 
 
 def observe(recorder, exe):
     # The parent is our recorder. Never locate a session by executable name alone.
     script = (f"$p = Get-CimInstance Win32_Process -Filter 'ParentProcessId={recorder.pid}' | "
-              "Where-Object { $_.ExecutablePath -eq $env:VODKA_OBSERVED_EXE }; "
+              "Where-Object { $_.ExecutablePath -eq $env:PULSE_OBSERVED_EXE }; "
               "if (@($p).Count -eq 1) { $t = (Get-Process -Id $p.ProcessId).StartTime.ToUniversalTime(); "
               "[pscustomobject]@{pid=$p.ProcessId; fileTime=$t.ToFileTimeUtc(); "
               "processStartUtc=$t.ToString('o')} | ConvertTo-Json -Compress }")
     end = time.monotonic() + 150
     while recorder.poll() is None and time.monotonic() < end:
         data = subprocess.check_output(["powershell.exe", "-NoProfile", "-Command", script],
-                                       env=dict(os.environ, VODKA_OBSERVED_EXE=str(exe.resolve())), timeout=15)
+                                       env=dict(os.environ, PULSE_OBSERVED_EXE=str(exe.resolve())), timeout=15)
         if data.strip():
             return proof.loads(data)
         time.sleep(0.4)
@@ -635,7 +635,7 @@ def collect(args):
     snapshot = preflight(args)
     cmp = importlib.import_module("compare-virage-runs")
     proof.require(args.track in cmp.LOCK["tracks"] and (args.visual or args.track in
-                  ("vodka-gate", "vodka-rain-gate")), "unknown or visual-only track")
+                  ("pulse-gate", "pulse-rain-gate")), "unknown or visual-only track")
     parent = args.parent
     proof.require(parent.resolve().drive.upper() == "F:" and args.settings.name.lower() not in ("mods", "cache"),
                   "unsafe private collection directory")

@@ -13,10 +13,10 @@ const slug = value => typeof value === 'string' && /^[a-z0-9][a-z0-9_.+-]{0,47}$
   !/token|secret|password|^(?:gh[pousr]_|sk-|github_pat_)/i.test(value) ? value : null
 
 function privateFile() {
-  const file = process.env.VODKA_OUTCOMES_PATH
+  const file = process.env.PULSE_OUTCOMES_PATH
   if (!file) return resolve(root, 'evals/runs/outcomes.jsonl')
   if (process.platform !== 'win32' || !/^F:[\\/]/i.test(file) || !/\.jsonl$/i.test(file))
-    throw Error('VODKA_OUTCOMES_PATH must be a private absolute F: JSONL file')
+    throw Error('PULSE_OUTCOMES_PATH must be a private absolute F: JSONL file')
   return resolve(file)
 }
 
@@ -31,7 +31,7 @@ function normalize(event) {
   const revision = event.revision ?? cleanHeadRevision()
   if (revision === null) return null
   if (typeof revision !== 'string' || !revisionPattern.test(revision) || /^0+$/.test(revision)) throw Error('Need a full revision to log this task')
-  const context = event.task ?? (process.env.VODKA_TASK_ID && process.env.VODKA_TASK_ID + '/' + kind)
+  const context = event.task ?? (process.env.PULSE_TASK_ID && process.env.PULSE_TASK_ID + '/' + kind)
   const task = typeof context === 'string' && context.split('/').every(slug) && context.length <= 160
     ? context : kind + '/' + hash(JSON.stringify(context ?? event.subject ?? kind))
   const requested = String(event.outcome).toLowerCase()
@@ -39,7 +39,7 @@ function normalize(event) {
   const verification = String(event.verification).toLowerCase()
   return {
     schemaVersion: 1, task, revision: revision.toLowerCase(), kind, timestampUtc: new Date().toISOString(),
-    model: slug(event.model ?? process.env.VODKA_MODEL), harness: slug(event.harness ?? process.env.VODKA_HARNESS),
+    model: slug(event.model ?? process.env.PULSE_MODEL), harness: slug(event.harness ?? process.env.PULSE_HARNESS),
     operationId: event.operationId ?? kind + '/' + outcome, outcome,
     verification: ['passed', 'failed'].includes(verification) ? verification : 'unverified',
     evidenceSha256: /^[a-f0-9]{64}$/i.test(event.evidenceSha256) ? event.evidenceSha256 : null,
@@ -96,8 +96,8 @@ export async function recordOutcome(event, { file } = {}) {
 
 // Best effort: a local logging problem must never change the verification verdict.
 export async function finishTask(event) {
-  if (process.env.VODKA_EVIDENCE_FIXTURE === '1' || process.env.CI || process.env.NODE_TEST_CONTEXT || process.env.VODKA_FIXTURE ||
-      process.env.VODKA_DRY_RUN || process.env.VODKA_OUTCOMES_DISABLED === '1') return false
+  if (process.env.PULSE_EVIDENCE_FIXTURE === '1' || process.env.CI || process.env.NODE_TEST_CONTEXT || process.env.PULSE_FIXTURE ||
+      process.env.PULSE_DRY_RUN || process.env.PULSE_OUTCOMES_DISABLED === '1') return false
   try { return await recordOutcome(event) }
   catch (error) {
     console.error('Outcome was not recorded:', error.code ?? error.message)

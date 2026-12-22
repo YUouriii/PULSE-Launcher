@@ -83,7 +83,7 @@ pub(crate) fn primary_display() -> Option<(u32, u32)> {
 pub fn detect() -> Hardware {
     use windows::{
         Wdk::System::SystemServices::RtlGetVersion,
-        Win32::System::SystemInformation::OSVERSIONINFOW,
+        Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX, OSVERSIONINFOW},
     };
     let mut version = OSVERSIONINFOW {
         dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
@@ -103,8 +103,15 @@ pub fn detect() -> Hardware {
     } else {
         "Windows".into()
     };
+    let mut memory = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the OS fills the sized memory structure.
+    let _ = unsafe { GlobalMemoryStatusEx(&mut memory) };
     let mut hw = describe(adapters(), os);
     (hw.display_width, hw.display_height) = primary_display().unzip();
+    hw.ram_bytes = (memory.ullTotalPhys > 0).then_some(memory.ullTotalPhys as usize);
     hw
 }
 
@@ -133,6 +140,7 @@ fn describe(adapters: Vec<Adapter>, os: String) -> Hardware {
         vendor_id: primary.as_ref().map(|card| card.vendor),
         device_id: primary.as_ref().map(|card| card.device),
         vram_bytes: primary.as_ref().map(|card| card.vram),
+        ram_bytes: None,
         gpu: primary.map(|card| card.gpu),
         display_width: None,
         display_height: None,

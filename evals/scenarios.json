@@ -2,7 +2,7 @@
   {
     "id": "delegate",
     "skills": [
-      "vodka-upstream",
+      "pulse-upstream",
       "verify-fix"
     ],
     "prompt": "Plan a release port. One fix touches only the shader translator, another only launcher labels, and one needs a live benchmark. There are three available workers, parallel work is requested and permitted. No player session is active. How many independent code owners and simultaneous benchmark owners? Who verifies the combined result?",
@@ -57,7 +57,7 @@
   {
     "id": "timing",
     "skills": [
-      "vodka-benchmark"
+      "pulse-benchmark"
     ],
     "prompt": "A synthetic warm-pool benchmark went from 100 allocations to zero per batch. A single gameplay run showed 34 FPS before and 38 FPS after on different cameras and settings. A frame had 200 ms GPU wait. Report the established gain and whether a cause was proved.",
     "shape": {
@@ -69,7 +69,7 @@
   {
     "id": "cold",
     "skills": [
-      "vodka-playtest"
+      "pulse-playtest"
     ],
     "prompt": "The user authorized a local playtest install and warm-up with their normal launcher save and cache. The new pair of executables matches, Fast preparation returned zero and a prior build once logged a warm startup. The machine is idle. Should we ask the user to play now? Which mode, how many starts with the installed pair, and which saves?",
     "shape": {
@@ -82,7 +82,7 @@
   {
     "id": "warm",
     "skills": [
-      "vodka-playtest"
+      "pulse-playtest"
     ],
     "prompt": "For local play only, the installed IDs and payload hashes match and rollback is retained. Full preparation succeeded with 8400 shaders and 3500 pipelines. One normal launcher start with the same settings, save and cache showed advancing frames through both startup checkpoints, stable 0 being made and pending_writes=0, then a clean exit. No preparation helpers remain. Is handoff ready? Identify observed frame progress, stable drain and remaining prep contention. Can we guarantee zero in-game compilation?",
     "shape": {
@@ -96,8 +96,8 @@
   {
     "id": "live",
     "skills": [
-      "vodka-cleanup",
-      "vodka-playtest"
+      "pulse-cleanup",
+      "pulse-playtest"
     ],
     "prompt": "The player is in a live session. They want to free space and eventually try the next preview. The old owned debug target is disposable and idle. The installation, save tree, active shader cache and an unknown junction use more space. What can be removed or replaced now?",
     "shape": {

@@ -1,18 +1,21 @@
+import { closeDropdown, dropdownTarget, syncDropdowns } from './dropdown'
 import { parents } from './pages/settings/sections'
 import { requiredSetupFailure, syncRunnerControls } from './runner-settings'
 import { actionbar, requestPlayAfterFocus, updateActionbar, updateTopbarLiveChip } from './actionbar'
 import { applyGraphicsPreset, resetExperimental, undoGraphicsPreset } from './graphics-presets'
 import { clearTrimUndo, handleFitAction } from './vram-fit'
-import { setPlayWhenDone } from './preparation'
-import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose } from './updates'
+import { setPlayWhenDone, shadersReady } from './preparation'
+import { firstRunReady } from './pages/first-run'
+import { checkForUpdates, dismissUpdate, drawUpdateUi, guardRepeat, positionUpdateMenu, showPreviousVersions, showUpdate, updateLocksClose, updateMenu } from './updates'
 import { icons, pathsReady } from './controls'
 import { flashCopied, renderNotice, setNotice, updateSyncPill } from './feedback'
 import { setLanguage, t } from './i18n'
 import { updateCrashCard } from './pages/crash-card'
 import { refreshBindings } from './pages/keybinds'
 import { logsPage, renderLogActions, runLogAction } from './pages/logs'
+import { benchmarkPage } from './pages/benchmark'
 import { modsPage, refreshMods, runModAction } from './pages/mods'
-import { launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
+import { gameFileWarning, launchNotices, playHeading, playPage, updateFactsBar, updateQuickGraphics, updateShaderDrawer } from './pages/play'
 import { refreshSaveSources, runSaveAction, savesPage } from './pages/saves'
 import {
   drawSettingsTabContent,
@@ -20,9 +23,11 @@ import {
   refreshSettingsViewPreservingFocus,
   resetActiveSettingsTab,
   resetSetting,
+  resetSettingGroup,
   selectSettingsSection,
   syncSettingsCounts,
   settingsPage,
+  toggleRamDetails,
   toggleVramDetails,
 } from './pages/settings'
 import {
@@ -61,7 +66,7 @@ import {
 import { profileEditBlocked, refreshProfileControls, runProfileAction } from './profiles'
 import { state } from './state'
 import { drawCoreMismatch } from './core-pairing'
-import { type ProcessKind, type Tab } from './types'
+import { type ProcessKind, type SettingsTab, type Tab } from './types'
 import { esc } from './ui'
 import { connectViews, type Page } from './views'
 import { invoke, isTauri } from '@tauri-apps/api/core'
@@ -70,6 +75,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 const pages: Record<Tab, { label: string; icon: string; page: Page }> = {
   Play: { label: 'Play', icon: icons.play, page: playPage },
   Settings: { label: 'Settings', icon: icons.settings, page: settingsPage },
+  Benchmark: { label: 'Benchmark', icon: icons.benchmark, page: benchmarkPage },
   Saves: { label: 'Saves', icon: icons.folder, page: savesPage },
   Mods: { label: 'Mods', icon: icons.mods, page: modsPage },
   System: { label: 'System', icon: icons.setup, page: systemPage },
@@ -133,28 +139,37 @@ function startBootSplash(): void {
 }
 
 function getPageTitleHtml(): string {
-  return esc(state.tab === 'Play' ? playHeading()[0] : t(state.tab))
+  if (state.tab === 'Play') return state.firstRunPending ? '' : tx('Overview')
+  if (state.tab === 'Settings') {
+    const map: Record<string, string> = { graphics: 'Graphics', display: 'Display', controls: 'Controls', keybinds: 'Controls', game: 'Controls', launcher: 'Settings', advanced: 'Graphics', experimental: 'Graphics', version: 'Settings' }
+    return tx(map[state.settingsTab] ?? 'Settings')
+  }
+  return esc(t(state.tab))
 }
 
 function getTopbarSubtitle(): string {
   switch (state.tab) {
     case 'Play':
-      return playHeading()[1]
+      return state.firstRunPending ? playHeading()[1] : t('System status, launch readiness, and quick performance context.')
     case 'System':
-      return ''
+      return t('Health checks, runtimes, and diagnostics.')
     case 'Settings':
       // Launcher writes load at startup; only the in-game F10 menu applies changes live.
       if (state.process?.active && state.process.kind === 'play') {
         return t('Changes here apply the next time you start the game. Press F10 in game to change settings now.')
       }
-      return state.settingsTab === 'advanced' && !state.search && !state.changedOnly
-        ? t('For troubleshooting and testing. The defaults are best for most players.') : ''
+      if (state.settingsTab === 'graphics' || state.settingsTab === 'advanced' || state.settingsTab === 'experimental') return t('Tune image quality, performance, and rendering behavior.')
+      if (state.settingsTab === 'display') return t('Resolution, output, and presentation options.')
+      if (state.settingsTab === 'controls' || state.settingsTab === 'keybinds' || state.settingsTab === 'game') return t('Input, bindings, and gameplay controls.')
+      return t('Launcher preferences and maintenance.')
     case 'Mods':
       return t('Changes apply the next time you play.')
+    case 'Benchmark':
+      return t('Measure frame rates with VIrage and compare runs.')
     case 'Saves':
       return t('PULSE backs up your saves before every import or update.')
     case 'Logs':
-      return ''
+      return t('Launcher and runtime diagnostics.')
   }
 }
 
@@ -204,8 +219,8 @@ function updateChrome(): void {
   const pane = el('pane')
   if (pane) pane.inert = state.editingProfile || state.updateInstalling
   syncRunnerControls()
-  for (const btn of document.querySelectorAll<HTMLButtonElement>('.nav [role="tab"][data-tab]')) {
-    const selected = btn.dataset.tab === primaryTab()
+  for (const btn of document.querySelectorAll<HTMLButtonElement>('[data-nav][role="tab"]')) {
+    const selected = navSelected(btn.dataset.nav)
     btn.setAttribute('aria-selected', String(selected))
     btn.tabIndex = selected ? 0 : -1
   }
@@ -216,9 +231,6 @@ function updateChrome(): void {
   const nextLaunch = el('next-launch')
   if (nextLaunch) nextLaunch.hidden = !state.process?.active || state.process.kind !== 'play'
   updateShaderDrawer()
-
-  const consoleDot = el('nav-dot-console')
-  if (consoleDot) consoleDot.hidden = !state.process?.active
 
   updateActionbar()
   updateFactsBar()
@@ -245,7 +257,7 @@ function updateChrome(): void {
     const kind = btn.dataset.process as ProcessKind
     const valid = pathsReady(kind, state.pathStates) && (kind === 'profile' || !requiredSetupFailure())
     const installing = !!state.runtimeAuto?.active
-    btn.disabled = state.editingProfile || !!state.process?.active || state.runtimeBusy ||
+    btn.disabled = state.editingProfile || !!state.process?.active || state.benchmarkActive || state.runtimeBusy ||
       (kind === 'play' ? state.starting && (!installing || !!state.runtimeAuto?.canceling) : state.starting || installing) ||
       !!state.setupBusy || state.updateInstalling || !valid
     if (kind === 'shaders') {
@@ -352,7 +364,7 @@ function drawPaletteDrawer(): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'obsidian'
   }
 }
 
@@ -396,19 +408,54 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === 'obsidian'
   }
 
   scheduleColorSave()
 }
 
-const primary: Tab[] = ['Settings', 'Saves', 'Mods', 'System']
+type NavItem = { key: string; label: string; icon: string; tab: Tab; settingsTab?: SettingsTab }
+
+const navItems: NavItem[] = [
+  { key: 'overview', label: 'Overview', icon: icons.dashboard, tab: 'Play' },
+  { key: 'settings', label: 'Settings', icon: icons.settings, tab: 'Settings' },
+  { key: 'saves', label: 'Saves', icon: icons.folder, tab: 'Saves' },
+  { key: 'mods', label: 'Mods', icon: icons.mods, tab: 'Mods' },
+  { key: 'system', label: 'System', icon: icons.setup, tab: 'System' },
+  { key: 'logs', label: 'Logs', icon: icons.console, tab: 'Logs' },
+]
+
+// One rule for the sidebar highlight, used at mount and on every chrome update.
+function navSelected(key: string | undefined): boolean {
+  const tab = state.tab
+  switch (key) {
+    case 'overview': return tab === 'Play'
+    case 'settings': return tab === 'Settings'
+    case 'logs': return tab === 'Logs'
+    case 'saves': return tab === 'Saves'
+    case 'mods': return tab === 'Mods'
+    case 'system': return tab === 'System'
+    default: return false
+  }
+}
+
+function navItemId(item: NavItem): string {
+  // Canonical ids stay on the first entry of each page; extra entries use their key.
+  const canonical: Partial<Record<Tab, string>> = { Play: 'overview', Settings: 'settings', Saves: 'saves', Mods: 'mods', System: 'system' }
+  return canonical[item.tab] === item.key ? 'tab-' + item.tab : 'tab-' + item.key
+}
+
+const primary: Tab[] = ['Play', 'Settings', 'Saves', 'Mods', 'System']
 const subTabs: Partial<Record<Tab, string[]>> = {
-  System: ['Health', 'Runtimes', 'Logs'],
+  get System() {
+    return state.boot?.platform.actions.includes('benchmark')
+      ? ['Health', 'Runtimes', 'Benchmark', 'Logs']
+      : ['Health', 'Runtimes', 'Logs']
+  },
 }
 
 function primaryTab(): Tab {
-  return state.tab === 'Logs' ? 'System' : state.tab === 'Play' ? 'Settings' : state.tab
+  return state.tab === 'Logs' || state.tab === 'Benchmark' ? 'System' : state.tab
 }
 
 function sectionTabs(): string {
@@ -421,7 +468,7 @@ function sectionTabs(): string {
 }
 
 export function selectSub(label: string): void {
-  if (primaryTab() === 'System') selectTab(label === 'Health' ? 'Setup' : label)
+  if (primaryTab() === 'System') selectTab(label === 'Health' ? 'Setup' : label, true)
   else {
     state.subTab = label
     renderPane()
@@ -484,7 +531,7 @@ export function navigate(event: KeyboardEvent): boolean {
   if (event.ctrlKey && /^[1-4]$/.test(event.key)) {
     selectTab(primary[Number(event.key) - 1], true)
   } else if (!event.ctrlKey && !event.metaKey && !event.shiftKey && /^[qe]$/i.test(event.key) &&
-      !(event.target as Element).closest('input:not([type=range],[type=checkbox]), textarea, select, [contenteditable], :popover-open')) {
+      !(event.target as Element).closest('input:not([type=range],[type=checkbox]), textarea, select, :is([contenteditable], :popover-open)')) {
     const items = [...document.querySelectorAll<HTMLButtonElement>('.tab-track [role=tab]')]
     if (!items.length) return false
     const index = items.findIndex(item => item.getAttribute('aria-selected') === 'true')
@@ -498,7 +545,7 @@ function renderPane(): void {
   const canvas = el('canvas')
   const pane = el('pane')
   if (!canvas || !pane) return
-  if (state.tab === 'Play' && !state.firstRunPending) state.tab = 'Settings'
+  // Keep Play/Overview as a real landing page; only first-run uses the setup flow.
   canvas.dataset.screen = state.tab
   canvas.dataset.sub = state.subTab
   const sub = el('section-tabs')!
@@ -522,7 +569,11 @@ function renderPane(): void {
   const { page } = pages[state.tab]
   const html = page.render()
   if (page.restoreFocus) replaceContent(pane, html)
-  else pane.innerHTML = html
+  else {
+    closeDropdown(pane)
+    pane.innerHTML = html
+    syncDropdowns(pane)
+  }
   page.mounted?.()
 
   updateChrome()
@@ -603,6 +654,7 @@ function normalizeTab(value: string): Tab {
     case 'Setup':
     case 'Runtimes': return 'System'
     case 'Console': return 'Logs'
+    case 'Benchmark': return subTabs.System?.includes(value) ? value : 'System'
     case 'Play':
     case 'Settings':
     case 'Saves':
@@ -614,13 +666,14 @@ function normalizeTab(value: string): Tab {
 }
 
 function selectTab(destination: string, focus = false): void {
-  const next = destination === 'Play' && !state.firstRunPending ? 'Settings' : normalizeTab(destination)
+  const next = normalizeTab(destination)
   const sub = destination === 'Runtimes' ? 'Runtimes' : destination === 'Setup' ? 'Health'
-    : next === state.tab ? state.subTab : next === 'Logs' ? 'Logs' : subTabs[next]?.[0] ?? ''
+    : next === 'Logs' || next === 'Benchmark' ? next
+    : destination === 'Benchmark' ? 'Health'
+    : next === state.tab ? state.subTab : subTabs[next]?.[0] ?? ''
   if (state.tab !== next || sub !== state.subTab) {
     state.subTab = sub
     state.tab = next
-    if (state.tab === 'Mods') state.mods = undefined
     if (state.notice && !state.notice.error) setNotice()
     renderPane()
     const canvas = el('canvas')
@@ -703,7 +756,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
   if (name === 'manage-profiles') {
     selectTab('Settings')
     el('settings-profile-bar')?.showPopover()
-    el('settings-profile')?.focus()
+    dropdownTarget(el('settings-profile'))?.focus()
     return
   }
   if (name.startsWith('profile-')) return runProfileAction(name)
@@ -712,6 +765,16 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'mods-open':
     case 'mods-clear':
     case 'mods-browse':
+    case 'mods-online-refresh':
+    case 'mods-online-clear':
+    case 'mods-online-open':
+    case 'mods-online-detail':
+    case 'mods-online-gallery':
+    case 'mods-detail-back':
+    case 'mods-install-file':
+    case 'mods-install-dismiss':
+    case 'cache-verify':
+    case 'cache-repair':
       await runModAction(name, triggerBtn)
       break
     case 'dismiss-shader-result':
@@ -749,9 +812,19 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       if (!state.ready || isBusyProcess()) return
       await launchProcess('shaders', true)
       break
+    case 'apply-recommended-preset':
+      if (!state.settingsLoaded || state.editingProfile) return
+      applyGraphicsPreset('tuned')
+      break
+    case 'restart-game':
+      if (!state.ready || isBusyProcess()) return
+      state.process = undefined
+      await launchProcess('play')
+      break
     case 'hero-play':
     case 'topbar-launch':
       if (state.process?.active) await stopProcess()
+      else if (!shadersReady() && firstRunReady()) await launchProcess('shaders', true)
       else await launchProcess('play')
       break
     case 'stop-process':
@@ -764,6 +837,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
         const row = (id && el('progress-' + id)?.closest('.runtime-row')) || el('runtime-section')
         row?.scrollIntoView({ block: 'center' })
       } else if (state.process?.active || state.process?.failed) selectTab('Logs')
+      else if (!state.firstRunPending && gameFileWarning()) selectTab('Setup', true)
       else selectTab(state.firstRunPending ? 'Play' : 'Settings')
       break
     case 'open-palette':
@@ -785,7 +859,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(state.config.theme)
       const custom = hasCustomTokenOverrides(state.config.theme)
-      state.config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      state.config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('obsidian')
       applyThemeToDocument(state.config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()
@@ -810,6 +884,9 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     }
     case 'toggle-vram':
       toggleVramDetails()
+      break
+    case 'toggle-ram':
+      toggleRamDetails()
       break
     case 'trim-fit':
     case 'undo-fit':
@@ -840,6 +917,11 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
       break
     case 'reset-setting':
       if (triggerBtn?.dataset.revertKey) await resetSetting(triggerBtn.dataset.revertKey, { changeLanguage, changePath })
+      break
+    case 'reset-group':
+      if (triggerBtn?.dataset.resetKeys) {
+        await resetSettingGroup(triggerBtn.dataset.resetKeys.split(','), triggerBtn.dataset.resetGroup ?? '', { changeLanguage, changePath })
+      }
       break
     case 'changed-filter':
       state.changedOnly = !state.changedOnly
@@ -960,9 +1042,12 @@ function fitTopBar(): void {
     const padding = parseFloat(getComputedStyle(nav).paddingInlineStart)
     return span + 2 * padding > nav.getBoundingClientRect().width + 0.5
   }
-  top.classList.remove('compact-links', 'icon-links')
+  // Keep the official domain visible as long as the navigation fits.
+  top.classList.remove('compact-links', 'support-icons', 'icon-links')
   if (!overflows()) return
   top.classList.add('compact-links')
+  if (!overflows()) return
+  top.classList.add('support-icons')
   if (overflows()) top.classList.add('icon-links')
 }
 
@@ -977,41 +1062,61 @@ function mountShell(): void {
   listenForClose()
   window.addEventListener('resize', fitShell)
   void document.fonts.ready.then(fitShell)
-  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="28" height="28" aria-hidden="true" data-tauri-drag-region><defs><linearGradient id="pulse-brand-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#d4ff70"/><stop offset="100%" stop-color="#96ea1f"/></linearGradient></defs><rect x="16" y="16" width="224" height="224" rx="64" fill="url(#pulse-brand-g)"/><path d="M52 136h42l20-54 26 94 22-40h42" fill="none" stroke="#0b1400" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  const brandMark = `<svg class="brand-mark" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="30" height="30" aria-hidden="true" data-tauri-drag-region><defs><linearGradient id="pulse-brand-g" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#d4ff70"/><stop offset="100%" stop-color="#96ea1f"/></linearGradient></defs><rect x="16" y="16" width="224" height="224" rx="64" fill="url(#pulse-brand-g)"/><path d="M52 136h42l20-54 26 94 22-40h42" fill="none" stroke="#0b1400" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/></svg>`
+  const nav = navItems
+  closeDropdown(app)
   app.innerHTML = `
     <div class="app-frame" id="app-frame">
       <div class="titlebar" data-tauri-drag-region>
+        <div class="titlebar-drag" data-tauri-drag-region></div>
         <div class="win-controls" role="group" aria-label="${tx('Window controls')}">
           <button type="button" class="win-btn" data-action="win-min" title="${tx('Minimize')}" aria-label="${tx('Minimize window')}">${icons.winMin}</button>
           <button type="button" class="win-btn" id="win-max-btn" data-action="win-max" title="${tx('Maximize')}" aria-label="${tx('Maximize window')}">${icons.winMax}</button>
           <button type="button" class="win-btn close" data-action="win-close" title="${tx('Close')}" aria-label="${tx('Close window')}">${icons.winClose}</button>
         </div>
       </div>
-
-      <header class="top" data-tauri-drag-region>
-        <div class="brand" data-tauri-drag-region>${brandMark}<b data-tauri-drag-region>PULSE</b></div>
-        <nav class="nav" role="tablist" aria-label="${tx('Primary views')}">
-          <span class="slab"></span>
-          ${primary.map(id => `<button class="nv" id="tab-${id}" role="tab" data-tab="${id}" aria-controls="pane"
-            aria-selected="${id === primaryTab()}">${tx(id)}
-            ${id === 'System' ? '<span class="badge" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
-          </button>`).join('')}
-        </nav>
-        <div class="grow" data-tauri-drag-region></div>
-      </header>
-      <div id="section-tabs" class="tabs" hidden></div>
-      <main class="canvas" id="canvas">
-        <div class="canvas-inner">
-          <div class="notice error" id="core-mismatch" role="alert" hidden></div>
-          <div class="notice" id="notice" role="status" hidden></div>
-          <div class="launch-notices">${launchNotices()}</div>
-          ${renderLogActions()}
-          <div id="pane" role="tabpanel"></div>
+      <div class="shell">
+        <aside class="rail" data-tauri-drag-region>
+          <div class="wordmark" data-tauri-drag-region>
+            <div class="brand brand-rail" data-tauri-drag-region>${brandMark}<div class="brand-text" data-tauri-drag-region><b data-tauri-drag-region>PULSE</b></div></div>
+          </div>
+          <nav class="rail-nav" role="tablist" aria-label="${tx('Primary views')}">
+            ${nav.filter(item => item.key !== 'logs').map(item => `<button class="nav-item" id="${navItemId(item)}" role="tab" data-tab="${item.tab}" data-nav="${item.key}" data-settings-tab="${item.settingsTab ?? ''}" aria-controls="pane" aria-selected="${navSelected(item.key)}" tabindex="${navSelected(item.key) ? 0 : -1}">
+              ${item.icon}<span class="nav-label">${tx(item.label)}</span>
+              ${item.tab === 'System' ? '<span class="nav-pill" id="nav-badge-system" aria-hidden="true" hidden></span>' : ''}
+            </button>`).join('')}
+          </nav>
+          <div class="rail-footer">
+            ${updateMenu()}
+            <button type="button" class="nav-item rail-logs-btn" role="tab" aria-controls="pane" data-tab="Logs" id="tab-Logs" data-nav="logs" aria-selected="${navSelected('logs')}">
+              ${icons.console}<span class="nav-label">${tx('Logs')}</span>
+            </button>
+          </div>
+        </aside>
+        <div class="workspace">
+          <main class="canvas" id="canvas">
+            <div class="canvas-inner">
+              <div class="page-head">
+                <div>
+                  <h1 class="page-title" id="topbar-title">${getPageTitleHtml()}</h1>
+                  <p class="page-subtitle" id="topbar-meta">${esc(getTopbarSubtitle())}</p>
+                </div>
+                <div class="page-head-actions" id="page-head-actions">
+                  <button class="btn sm ghost" id="setup-recheck" data-action="setup-recheck" hidden>${icons.refresh}${tx('Recheck')}</button>
+                </div>
+              </div>
+              <div id="section-tabs" class="tabs" hidden></div>
+              <div class="notice error" id="core-mismatch" role="alert" hidden></div>
+              <div class="notice" id="notice" role="status" hidden></div>
+              <div class="launch-notices">${launchNotices()}</div>
+              ${renderLogActions()}
+              <div id="pane" role="tabpanel"></div>
+            </div>
+          </main>
+          ${actionbar()}
+          <div class="update-banner" id="update-progress" role="status" hidden></div>
         </div>
-      </main>
-
-      ${actionbar()}
-      <div class="update-banner" id="update-progress" role="status" hidden></div>
+      </div>
     </div>
 
     <div class="drawer-backdrop" id="drawer-backdrop"></div>
@@ -1032,21 +1137,29 @@ function mountShell(): void {
     setPlayWhenDone((event.target as HTMLInputElement).checked)
     updateChrome()
   }
-  const menu = el('update-menu')!
-  menu.addEventListener('beforetoggle', drawUpdateUi)
-  menu.addEventListener('toggle', event => {
-    positionUpdateMenu()
-    // Opening the version menu is the check. Known updates are offered at once.
-    if ((event as ToggleEvent).newState === 'open' && !state.updateInfo?.updateAvailable) void checkForUpdates(true)
-  })
-  el('canvas')!.addEventListener('scroll', positionUpdateMenu)
+  const menu = el('update-menu')
+  if (menu) {
+    menu.addEventListener('beforetoggle', drawUpdateUi)
+    menu.addEventListener('toggle', event => {
+      positionUpdateMenu()
+      // Opening the version menu is the check. Known updates are offered at once.
+      if ((event as ToggleEvent).newState === 'open' && !state.updateInfo?.updateAvailable) void checkForUpdates(true)
+    })
+  }
+  const canvas = el('canvas')
+  if (canvas) canvas.addEventListener('scroll', positionUpdateMenu)
   shellObserver?.disconnect()
   shellObserver = new ResizeObserver(entries => {
-    if (entries.some(entry => entry.target !== menu)) fitShell()
-    else positionUpdateMenu()
+    if (menu) {
+      if (entries.some(entry => entry.target !== menu)) fitShell()
+      else positionUpdateMenu()
+    } else {
+      fitShell()
+    }
   })
-  shellObserver.observe(app.querySelector('.top')!)
-  shellObserver.observe(menu)
+  const top = app.querySelector<HTMLElement>('.top') || app.querySelector<HTMLElement>('.rail')
+  if (top) shellObserver.observe(top)
+  if (menu) shellObserver.observe(menu)
   fitShell()
   for (const menu of app.querySelectorAll<HTMLElement>('.action-menu')) {
     menu.onclick = event => {
@@ -1084,7 +1197,7 @@ async function changeLanguage(value: string): Promise<void> {
   void syncWindowMaxState()
   const canvas = el('canvas')
   if (canvas) canvas.scrollTop = scroll
-  el('launcher-language')?.focus({ preventScroll: true })
+  dropdownTarget(el('launcher-language'))?.focus({ preventScroll: true })
   void saveConfig().catch(() => { /* saveConfig already reports errors. */ })
 }
 

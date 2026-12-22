@@ -50,7 +50,7 @@ def publish(kind, tool, output, payload, checks, refs=(), diagnostics=()):
         proof.atomic(request, dict(kind=kind, tool=str(tool), payload=payload, checks=checks,
                                    artifacts=list(refs), diagnostics=list(diagnostics)))
         doc = cli("report", request, output=output)
-    if not any(os.getenv(k) for k in ("CI", "VODKA_FIXTURE", "VODKA_DRY_RUN", "VODKA_OUTCOMES_DISABLED")):
+    if not any(os.getenv(k) for k in ("CI", "PULSE_FIXTURE", "PULSE_DRY_RUN", "PULSE_OUTCOMES_DISABLED")):
         proof.outcome(doc, output)
     print(doc["verdict"], *doc["reasons"], flush=True)
     return doc["exitCode"]
@@ -99,16 +99,16 @@ def report_path(name, protected, kind):
         require(proof.read(path).get("kind") == kind, "output would replace unrelated data")
     return path
 
-TOOLS = {"vodka.exe", "vodka-launcher.exe"}
+TOOLS = {"pulse.exe", "pulse-launcher.exe"}
 STATIC = set("""LICENSE README.md CHANGELOG.md linux/README.md linux/run.sh linux/setup.sh
 linux/common.sh scripts/get-runtimes.ps1 licenses/Archivo-OFL.txt licenses/D3D12MA-LICENSE.txt
 licenses/D3D12MA-NOTICES.txt licenses/NIS-LICENSE.txt licenses/VI-Ultrawide-CREDITS.txt""".split())
 SHADER = re.compile(r"shader-replace/[0-9a-f]{16}\.(?:compute|pixel|vertex|mesh)"
                     r"\.(?:dxil|views|interface|cbvs|srvs|tsrvs|tuavs)")
 OD = "shader-replace/nvidia-od/191ecaed66eea3b1.compute.dxil"
-ZIP = "vodka-win64.zip"
-SETUP = "VODKA-Setup.exe"
-OPTIONAL = "vodka-linux-x86_64.tar.gz"
+ZIP = "pulse-win64.zip"
+SETUP = "PULSE-Setup.exe"
+OPTIONAL = "pulse-linux-x86_64.tar.gz"
 
 def prologue_samples(rows):
     return [row for row in rows if row["event"] == "sample" and
@@ -141,7 +141,7 @@ def sums(dist, release):
     return seen
 
 def build_id(data):
-    markers = set(re.findall(rb"VODKA-BUILD-ID:([0-9a-f]{12}-[0-9]{14});", data))
+    markers = set(re.findall(rb"PULSE-BUILD-ID:([0-9a-f]{12}-[0-9]{14});", data))
     require(len(markers) == 1, "missing or conflicting build markers")
     marker = markers.pop().decode()
     datetime.datetime.strptime(marker[13:], "%Y%m%d%H%M%S")
@@ -160,7 +160,7 @@ def inspect_package(path, revision, version, release=False):
     require({n for n in names if not SHADER.fullmatch(n)} == STATIC | TOOLS | {OD}
             and OD.replace("nvidia-od/", "") in names, "package allowlist")
     if release:
-        proof.verify_package(pkg, path.parent / "vodka-win64")
+        proof.verify_package(pkg, path.parent / "pulse-win64")
     return pkg
 '@
 Export-ModuleMember -Function Invoke-Proof

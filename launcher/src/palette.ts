@@ -34,7 +34,7 @@ export const THEME_TOKENS: ThemeTokenMeta[] = [
 
 export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
-export const PALETTE_PRESETS: PalettePreset[] = [
+const EXTRA_PRESETS: PalettePreset[] = [
   {
     id: 'ember',
     backendPreset: 'ember',
@@ -42,20 +42,20 @@ export const PALETTE_PRESETS: PalettePreset[] = [
     tagline: 'Smooth. Sharp. Fast.',
     scheme: 'dark',
     tokens: {
-      bg: '#080b09',
-      'bg-elevated': '#0e1410',
-      surface: '#131b15',
-      'surface-hover': '#1b281f',
-      border: '#203227',
-      'border-strong': '#3a5a44',
-      fg: '#f2f8f2',
-      'fg-muted': '#9cb3a1',
-      'fg-subtle': '#6f8677',
-      accent: '#b4ff38',
-      'accent-fg': '#0b1400',
-      ok: '#6fe39a',
-      warn: '#ffd166',
-      danger: '#ff7a7a',
+      bg: '#101210',
+      'bg-elevated': '#151a14',
+      surface: '#1b201a',
+      'surface-hover': '#20251f',
+      border: '#262d24',
+      'border-strong': '#3b4536',
+      fg: '#f0f3ed',
+      'fg-muted': '#aab3a5',
+      'fg-subtle': '#777f74',
+      accent: '#b7f56a',
+      'accent-fg': '#101210',
+      ok: '#7de3a2',
+      warn: '#f2c86b',
+      danger: '#ff8a8a',
     },
   },
   {
@@ -175,6 +175,13 @@ export const PALETTE_PRESETS: PalettePreset[] = [
   },
 ]
 
+// The theme pickers offer only Obsidian and Paper. Other palettes stay available
+// for saved configurations. PULSE green remains the default overlay theme.
+const PICKER_PRESET_IDS: PresetId[] = ['obsidian', 'paper']
+export const PALETTE_PRESETS: PalettePreset[] = PICKER_PRESET_IDS.map(
+  id => EXTRA_PRESETS.find(preset => preset.id === id)!,
+)
+
 // Preserve saved palettes and their overrides without offering them in either picker.
 const LEGACY_PRESETS: PalettePreset[] = [
   {
@@ -248,7 +255,7 @@ const LEGACY_PRESETS: PalettePreset[] = [
   },
 ]
 
-const ALL_PRESETS = [...PALETTE_PRESETS, ...LEGACY_PRESETS]
+const ALL_PRESETS = [...EXTRA_PRESETS, ...LEGACY_PRESETS]
 const HEX_RE = /^#[\da-f]{6}$/i
 
 export function isValidHex(value: string): boolean {
@@ -279,7 +286,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = ALL_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : 'obsidian'
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {

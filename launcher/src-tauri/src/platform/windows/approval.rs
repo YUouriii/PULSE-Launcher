@@ -3,7 +3,7 @@
 //! two helpers from changing anything at the same time.
 //!
 //! - The launcher stores the approval in its user's registry, under the
-//!   volatile key `HKCU\Software\VODKA\PcSetup\Approvals` (nothing in it
+//!   volatile key `HKCU\Software\PULSE\PcSetup\Approvals` (nothing in it
 //!   outlives the logon), named by the operation ID. The record holds the
 //!   verb, the preview's fingerprint, the runner, an expiry and the SHA-256
 //!   of a fresh random nonce. Only the helper's command line carries the
@@ -31,13 +31,13 @@ use windows::core::{HSTRING, PCWSTR, w};
 /// How long an approval stays valid after Apply, the Windows prompt included.
 pub(crate) const APPROVAL_TTL_SECS: u64 = 5 * 60;
 /// Machine-wide, so helpers of different users and sessions exclude each other.
-pub(crate) const HELPER_LOCK: &str = r"Global\VODKA-PcSetup-Helper";
+pub(crate) const HELPER_LOCK: &str = r"Global\PULSE-PcSetup-Helper";
 /// How long a helper waits for another one to finish.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(30);
 
-const PARENT: PCWSTR = w!(r"Software\VODKA\PcSetup");
+const PARENT: PCWSTR = w!(r"Software\PULSE\PcSetup");
 const APPROVALS: PCWSTR = w!("Approvals");
-const APPROVALS_PATH: &str = r"Software\VODKA\PcSetup\Approvals";
+const APPROVALS_PATH: &str = r"Software\PULSE\PcSetup\Approvals";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -292,7 +292,7 @@ mod tests {
 
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     const NONCE: &str = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-    const EXE: &str = r"D:\VODKA\vodka.exe";
+    const EXE: &str = r"D:\PULSE\pulse.exe";
 
     #[derive(Default)]
     struct Memory(Vec<(String, Approval)>);
@@ -359,7 +359,7 @@ mod tests {
     fn a_second_helper_waits_for_the_first_one() {
         use std::sync::mpsc::channel;
         // A name of this test's own, so a real helper is never involved.
-        let name = format!(r"Local\VODKA-PcSetup-Test-{}", random_hex(8).unwrap());
+        let name = format!(r"Local\PULSE-PcSetup-Test-{}", random_hex(8).unwrap());
         let (held, wait_held) = channel();
         let (release, wait_release) = channel::<()>();
         let first = {

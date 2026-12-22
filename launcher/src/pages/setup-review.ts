@@ -180,14 +180,14 @@ const guides: Record<string, { intro?: string, steps: string[] }> = {
   'dxr-driver': {
     steps: [
       'Install the latest graphics driver.',
-      'In Windows Settings, open System, Display, Graphics and set vodka.exe to High performance.',
+      'In Windows Settings, open System, Display, Graphics and set pulse.exe to High performance.',
       'Restart PULSE and press Recheck all.',
     ],
   },
   'dxr-nvidia-manual': {
-    intro: 'PULSE only changes this itself when vodka.exe has an NVIDIA profile of its own. To change it by hand:',
+    intro: 'PULSE only changes this itself when pulse.exe has an NVIDIA profile of its own. To change it by hand:',
     steps: [
-      'Open NVIDIA Profile Inspector and select the profile that contains vodka.exe.',
+      'Open NVIDIA Profile Inspector and select the profile that contains pulse.exe.',
       'Find the setting DXR (ID 0x00DE429A) and note its current value so you can put it back later.',
       'Set it to enabled (1) for that profile only and click Apply changes.',
       'Close PULSE completely, start it again and press Recheck all.',

@@ -26,7 +26,7 @@ import { consoleField } from './settings/presets'
 import { firstRunPlayHint, firstRunReady, firstRunSubtitle, renderFirstRunSetup, showFirstRun, updateFirstRunActions } from './first-run'
 
 function resetLiveMetrics(kind: ProcessKind): void {
-  state.telemetry = { startedAt: Date.now(), fps: null, frameMs: null }
+  state.telemetry = { startedAt: Date.now(), fps: null, frameMs: null, lastFrameAt: Date.now() }
   if (kind === 'play') state.shaderResult = undefined
   if (kind === 'shaders') {
     state.shaderStats = new ShaderStats()
@@ -37,7 +37,7 @@ function resetLiveMetrics(kind: ProcessKind): void {
 function ingestLogMetrics(line: LogLine): void {
   const text = line.text
   if (state.process?.active && state.process.kind === 'play') {
-    updateFrameMetrics(state.telemetry, text)
+    if (updateFrameMetrics(state.telemetry, text)) state.telemetry.lastFrameAt = Date.now()
   }
   if (state.process?.active && state.process.kind === 'shaders' && state.shaderStats.ingest(text)) updateShaderDrawer()
 }
@@ -122,6 +122,12 @@ function isPlaying(): boolean {
   return !!state.process?.active && state.process.kind === 'play'
 }
 
+export function gameFileWarning(): string {
+  return state.setupChecks.some(check => check.id === 'gamefiles' && check.status === 'bad')
+    ? [t('Game files'), t('Fix needed')].join(' · ')
+    : ''
+}
+
 function playHeading(): [string, string] {
   if (isPlaying()) return [t('Playing'), t('Changes here apply the next time you start the game. Press F10 in game to change settings now.')]
   if (showFirstRun()) return [t('Set up PULSE'), firstRunSubtitle()]
@@ -133,6 +139,8 @@ function playHeading(): [string, string] {
   if (state.process?.crash) {
     return [t('The game closed unexpectedly'), '']
   }
+  const warning = firstRunReady() && gameFileWarning()
+  if (warning) return [warning, [t('System'), t('Health')].join(' → ')]
   const gpu = compactGpuName(state.hardware?.gpu)
   const vram = state.hardware?.vramBytes
   return [firstRunReady() ? t('Ready to play') : firstRunPlayHint(), vram ? t('{0} · {1} VRAM', gpu, formatBytes(vram)) : gpu]
@@ -141,7 +149,7 @@ function playHeading(): [string, string] {
 function renderFactsBarInner(): string {
   const { recommended, pending, verified } = selectedRuntimes()
   const checked = state.runtimesChecked && !!recommended.length
-  const gameProblem = state.setupChecks.some(check => check.id === 'gamefiles' && check.status === 'bad')
+  const gameProblem = gameFileWarning()
   const preparing = state.process?.active && state.process.kind === 'shaders'
   const ready = shadersReady()
   const fact = (id: string, status: 'ok' | 'warn' | 'idle', label: string, detail: string, action: string, button: string): string => `
@@ -167,7 +175,7 @@ const lastFacts = new WeakMap<HTMLElement, string>()
 function updateFactsBar(): void {
   const bar = el('play-facts')
   if (!bar) return
-  bar.hidden = state.tab !== 'System' || state.subTab !== 'Health'
+  bar.hidden = state.tab !== 'System'
   if (bar.hidden) return
   el('health-title')!.textContent = playHeading()[0]
   el('health-note')!.textContent = shadersReady() ? '' : t('Preparing shaders first reduces stutter in new areas.')
@@ -222,8 +230,57 @@ export function launchNotices(): string {
       `
 }
 
+function overviewCard(label: string, value: string, detail = ''): string {
+  return `<div class="overview-card"><span class="overview-label">${esc(label)}</span><strong class="overview-value"><bdi>${esc(value || '—')}</bdi></strong>${detail ? `<span class="overview-detail">${esc(detail)}</span>` : ''}</div>`
+}
+
+function renderOverview(): string {
+  if (showFirstRun()) return renderFirstRunSetup()
+  const gpu = compactGpuName(state.hardware?.gpu)
+  const vram = state.hardware?.vramBytes ? formatBytes(state.hardware.vramBytes) : t('Unknown')
+  const profile = formatChoiceLabel(activeConsoleProfile())
+  const res = formatChoiceLabel(outputSize(state.config.launch.console, state.config.launch.resolution, state.hardware, state.config.launch.ultrawide))
+  const core = state.config.paths.larpExe ? (state.coreMismatch ? t('Build mismatch') : t('Ready')) : t('Missing')
+  const coreDetail = state.coreMismatch ? state.coreMismatch.selectedBuild : (state.config.paths.larpExe ? t('Compatible core selected') : t('Select a core in Settings'))
+  const ready = !state.setupChecks.some(c => c.status === 'bad')
+  return `
+    <section class="overview-hero">
+      <div class="overview-hero-copy">
+        <h2 class="overview-title">${tx(firstRunReady() ? 'Ready to play' : 'System overview')}</h2>
+        <p class="overview-lead">${tx('Monitor your setup, confirm readiness, and launch with the current PULSE profile.')}</p>
+      </div>
+      <div class="overview-status ${ready ? 'ok' : 'warn'}">
+        <span class="overview-status-dot"></span>
+        <span>${tx(ready ? 'Launcher ready' : 'Attention needed')}</span>
+      </div>
+    </section>
+    <section class="overview-grid" aria-label="${tx('System overview')}">
+      ${overviewCard(t('GPU'), gpu || t('Unknown'))}
+      ${overviewCard(t('Available VRAM'), vram)}
+      ${overviewCard(t('Graphics profile'), profile, graphicsSummary())}
+      ${overviewCard(t('Resolution'), res)}
+      ${overviewCard(t('Core status'), core, coreDetail)}
+      ${overviewCard(t('Launcher status'), ready ? t('Checks passed') : t('Review System'), t('Version {0}', state.boot?.appVersion ?? '—'))}
+    </section>
+    <section class="overview-panels">
+      <div class="overview-panel">
+        <h3>${tx('Current setup')}</h3>
+        <p>${tx('Use Graphics, Display, and Controls from the sidebar to adjust the active profile. Changes apply on next launch unless changed in-game.')}</p>
+      </div>
+      <div class="overview-panel">
+        <h3>${tx('Quick actions')}</h3>
+        <div class="overview-actions">
+          <button class="btn" data-action="graphics-preset" data-profile="balanced" type="button">${tx('Balanced preset')}</button>
+          <button class="btn ghost" data-tab="System" type="button">${tx('Open System')}</button>
+        </div>
+      </div>
+    </section>`
+}
+
 const playPage: Page = {
-  render: renderFirstRunSetup, restoreFocus: true, update: updateFirstRunActions,
+  render: renderOverview,
+  restoreFocus: true,
+  update() { updateFirstRunActions() },
 }
 
 export {

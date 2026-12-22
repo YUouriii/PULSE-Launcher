@@ -1,4 +1,4 @@
-import { evaluateConfigFit, fitHardware, fitSignature, trimEdits, type ConfigFit } from './budget'
+import { evaluateConfigFit, evaluateRamFit, fitHardware, fitSignature, trimEdits, type ConfigFit, type RamFit } from './budget'
 import { icons } from './controls'
 import {
   activeConsoleProfile, applyPreset, clearPresetHistory, consoleProfileEdit,
@@ -46,6 +46,11 @@ export function currentFit(): ConfigFit {
   const hardware = state.settingsLoaded && !state.hardwarePending ? state.hardware : undefined
   if (hardware) refreshTrimUndo()
   return evaluateConfigFit(hardware, state.config, fitValues(), state.vramObserved)
+}
+
+export function currentRam(): RamFit | undefined {
+  const hardware = state.settingsLoaded && !state.hardwarePending ? state.hardware : undefined
+  return evaluateRamFit(hardware, state.config, fitValues())
 }
 
 function number(value: number) {
@@ -102,10 +107,38 @@ export function renderFitBar(fit: ConfigFit, open = false): string {
   </section>`
 }
 
-// Try a smaller texture adjustment before changing profiles. Keep the tier and frame generation
-// whenever possible and commit the whole trim as one undoable settings batch.
+/** How much system RAM the game needs, from settings. Hidden when RAM is unknown. */
+export function renderRamBar(fit: RamFit | undefined, open = false): string {
+  if (!fit) return ''
+  const scale = Math.max(fit.estimated_gb, fit.total_ram_gb)
+  const uncertainty = 0.3
+  const [low, high] = [fit.estimated_gb - uncertainty, fit.estimated_gb + uncertainty].map(number)
+  const percent = (gb: number) => 100 * gb / scale
+  const parts = [...fit.segments].sort((a, b) => b.gb - a.gb)
+  const spread = Math.min(uncertainty, scale - fit.estimated_gb)
+  return `<section class="fit-meter ram ${fit.verdict}${open ? ' open' : ''}" aria-label="${tx('Approx. RAM')}">
+    <button type="button" id="ram-toggle" data-action="toggle-ram" aria-expanded="${open}" aria-controls="ram-uses"
+      title="${tx('Show what uses RAM')}" aria-label="${tx('RAM')} · ${tx('{0} of {1} GB', `${low}–${high}`, number(fit.total_ram_gb))}">
+      <strong>${tx('RAM')}</strong>
+      <span class="fit-range">${tx('{0} of {1} GB', '\u0000', number(fit.total_ram_gb)).replace('\u0000', `<b>${low}–${high}</b>`)}</span>
+      ${icons.chevron}
+    </button>
+    <div class="fit-track" aria-hidden="true" style="--limit:${percent(fit.total_ram_gb)}%">${
+      parts.map(part => `<i data-segment="${part.id === 'streamed' ? 'streamBudget' : part.id}" style="width:${percent(part.gb)}%"></i>`).join('')
+    }${spread > 0 ? `<i class="fit-spread" style="width:${percent(spread)}%"></i>` : ''}</div>
+    <div class="fit-uses" id="ram-uses"${open ? '' : ' hidden'}>
+      <p class="fit-reason">${tx(fit.reason)}</p>
+      ${parts.map(part => `<button type="button" id="ram-use-${part.id}" data-use="${part.id === 'streamed' ? 'streamBudget' : part.id}">
+        <span>${tx(part.labelKey)}</span> <bdi>${tx('{0} GB', number(part.gb))}</bdi></button>`).join('')}
+    </div>
+  </section>`
+}
+
+// Turn optional extras off, then try a smaller texture adjustment, before changing profiles.
+// Keep the tier and frame generation whenever possible and commit the whole trim as one undoable settings batch.
 function lowerTier(fit: ConfigFit) {
-  const presets = graphicsPresets()
+  // The tuned preset is hardware-derived; lower it with granular trims.
+  const presets = graphicsPresets().filter(item => item.id !== 'tuned')
   const active = presets.findIndex(matchesPreset)
   const profile = activeConsoleProfile()
   if (active < 0 && profile !== 'ps5-pro') return undefined // Custom: use granular trims.
@@ -116,8 +149,8 @@ function lowerTier(fit: ConfigFit) {
     { ...fitValues(), ...edit.settings }, state.vramObserved)
   let result = fit
   for (const action of fit.trim_actions) {
-    if (action.key !== 'texture_detail') continue
-    edit.settings.texture_detail = action.value
+    if (!['neural_rendering', 'ray_reconstruction', 'frame_warp', 'texture_detail'].includes(action.key)) continue
+    edit.settings[action.key] = action.value
     if (measure().verdict !== 'over') return edit
   }
   delete edit.settings.texture_detail
@@ -147,9 +180,20 @@ function canTrim(fit: ConfigFit): boolean {
 /** The action beside the headline: trim when over budget, then undo that trim. */
 export function renderFitHint(fit = currentFit()): string {
   if (!fit.budget_gb) return ''
-  const undo = lastTrim ? `<button type="button" class="link-btn" id="undo-fit" data-action="undo-fit">${tx('Undo')}</button>` : ''
-  if (canTrim(fit)) return `<button type="button" class="link-btn" id="trim-fit" data-action="trim-fit">${tx('Trim to fit')}</button>${undo}`
+  const undo = lastTrim ? `<button type="button" class="btn sm" id="undo-fit" data-action="undo-fit">${tx('Undo')}</button>` : ''
+  if (canTrim(fit)) return `<button type="button" class="btn sm primary" id="trim-fit" data-action="trim-fit">${tx('Trim to fit')}</button>${undo}`
   return lastTrim ? `<span class="fit-hint">${tx('Graphics settings trimmed.')} ${undo}</span>` : ''
+}
+
+let autoTrimmed = false
+
+/** Auto-trim graphics once when VRAM is over budget. Runs at most once per session. */
+export function autoTrimIfNeeded(): void {
+  if (autoTrimmed || !state.settingsLoaded || state.hardwarePending || !state.hardware || state.editingProfile) return
+  const fit = currentFit()
+  if (fit.verdict !== 'over' || !canTrim(fit)) return
+  autoTrimmed = true
+  handleFitAction('trim-fit')
 }
 
 export function handleFitAction(action: 'trim-fit' | 'undo-fit') {

@@ -43,6 +43,8 @@ pub fn initial(base: &Path) -> Config {
         .filter(|dir| !dir.as_os_str().is_empty())
         .flat_map(|dir| {
             [
+                dir.join("pulse.exe"),
+                dir.join("bin").join("pulse.exe"),
                 dir.join("vodka.exe"),
                 dir.join("bin").join("vodka.exe"),
                 dir.join("larp.exe"),
@@ -71,6 +73,7 @@ pub fn initial(base: &Path) -> Config {
         paths: Paths {
             game_dir,
             larp_exe,
+            larp_exe_user_selected: false,
             data_dir,
             bindings,
             cache_dir,
@@ -114,20 +117,47 @@ pub(crate) fn save_candidates() -> Vec<(PathBuf, String)> {
     candidates
 }
 
+fn has_launcher_config(dir: &Path) -> bool {
+    dir.join("launcher-config.json").is_file()
+}
+
+fn legacy_tauri_config_dirs() -> Vec<PathBuf> {
+    // Previous Tauri identifiers: app.skuza.vodka and app.skuza.pulse.
+    // Keep old config/log bases readable.
+    let mut out = Vec::new();
+    for var in ["APPDATA", "LOCALAPPDATA"] {
+        if let Some(base) = std::env::var_os(var).map(PathBuf::from) {
+            out.push(base.join("app.skuza.vodka"));
+            out.push(base.join("app.skuza.pulse"));
+        }
+    }
+    out
+}
+
 pub(crate) fn base_dir(
     launcher: &Path,
     fallback: impl FnOnce() -> anyhow::Result<PathBuf>,
 ) -> anyhow::Result<PathBuf> {
     use crate::{portable_directory, use_legacy_directory};
     let legacy = Path::new("F:/UserData/larp-launcher");
-    let portable = launcher.parent().map(Path::to_owned)
+    let portable = launcher
+        .parent()
+        .map(Path::to_owned)
         .filter(|dir| portable_directory(dir));
     let base = if let Some(dir) = portable {
         dir
     } else if use_legacy_directory(legacy, cfg!(debug_assertions)) {
         legacy.to_owned()
     } else {
-        fallback()?
+        let preferred = fallback()?;
+        if has_launcher_config(&preferred) {
+            preferred
+        } else if let Some(old) = legacy_tauri_config_dirs().into_iter().find(|d| has_launcher_config(d)) {
+            // Migration safety: keep using the existing PULSE config base; do not move/delete data.
+            old
+        } else {
+            preferred
+        }
     };
     Ok(base)
 }
@@ -137,6 +167,96 @@ pub(crate) fn shader_dir(root: &Path) -> Option<PathBuf> {
     [root.join("shader-replace"), source_shaders]
         .into_iter()
         .find(|p| p.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static ENV: Mutex<()> = Mutex::new(());
+
+    struct EnvGuard {
+        key: &'static str,
+        prev: Option<std::ffi::OsString>,
+    }
+    impl EnvGuard {
+        fn set(key: &'static str, val: &Path) -> Self {
+            let prev = std::env::var_os(key);
+            // SAFETY: serialized by ENV mutex in tests.
+            unsafe { std::env::set_var(key, val); }
+            Self { key, prev }
+        }
+    }
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                match &self.prev {
+                    Some(v) => std::env::set_var(self.key, v),
+                    None => std::env::remove_var(self.key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn base_dir_prefers_legacy_tauri_config_when_new_is_empty() {
+        let _lock = ENV.lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let appdata = tmp.path().join("appdata");
+        let local = tmp.path().join("local");
+        let old = appdata.join("app.skuza.vodka");
+        let new = appdata.join("app.yuouriii.pulse");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("launcher-config.json"), b"{}").unwrap();
+        let _a = EnvGuard::set("APPDATA", &appdata);
+        let _l = EnvGuard::set("LOCALAPPDATA", &local);
+
+        let launcher = tmp.path().join("install").join("pulse-launcher.exe");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        let resolved = base_dir(&launcher, || Ok(new.clone())).unwrap();
+        assert_eq!(resolved, old);
+    }
+
+    #[test]
+    fn base_dir_uses_new_when_it_already_has_config() {
+        let _lock = ENV.lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let appdata = tmp.path().join("appdata");
+        let local = tmp.path().join("local");
+        let old = appdata.join("app.skuza.pulse");
+        let new = appdata.join("app.yuouriii.pulse");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("launcher-config.json"), b"{\"old\":true}").unwrap();
+        std::fs::write(new.join("launcher-config.json"), b"{\"new\":true}").unwrap();
+        let _a = EnvGuard::set("APPDATA", &appdata);
+        let _l = EnvGuard::set("LOCALAPPDATA", &local);
+
+        let launcher = tmp.path().join("install").join("pulse-launcher.exe");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        let resolved = base_dir(&launcher, || Ok(new.clone())).unwrap();
+        assert_eq!(resolved, new);
+    }
+
+    #[test]
+    fn base_dir_falls_back_to_new_when_no_legacy_config_exists() {
+        let _lock = ENV.lock().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let appdata = tmp.path().join("appdata");
+        let local = tmp.path().join("local");
+        std::fs::create_dir_all(&appdata).unwrap();
+        std::fs::create_dir_all(&local).unwrap();
+        let new = appdata.join("app.yuouriii.pulse");
+        let _a = EnvGuard::set("APPDATA", &appdata);
+        let _l = EnvGuard::set("LOCALAPPDATA", &local);
+
+        let launcher = tmp.path().join("install").join("pulse-launcher.exe");
+        std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+        let resolved = base_dir(&launcher, || Ok(new.clone())).unwrap();
+        assert_eq!(resolved, new);
+    }
 }
 
 pub(crate) use crate::config::validate_path as check_path;

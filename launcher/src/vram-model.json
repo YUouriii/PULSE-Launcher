@@ -20,5 +20,10 @@
   "stream_x": 6236, "stream_s": 3977,
   "stream_percent": 30, "stream_min": -500, "stream_max": 1200,
   "kept_divisor": 24, "kept_min": 128, "kept_max": 512, "kept_percent": 85,
-  "margin_divisor": 16, "margin_min": 384, "over": 150
+  "margin_divisor": 16, "margin_min": 384, "over": 150,
+  "ram": {
+    "os_reserve": 2048, "tight_margin": 1024,
+    "title_base": [5300, 5700], "texture_one": 400, "texture_two": 700,
+    "rr": 400, "fg": [300, 450, 600], "warp": 150, "neural": 500
+  }
 }

@@ -1,5 +1,5 @@
 //! Narrow port of iceboerg00/larp-amd fdfe2bd (GPL-3.0) via
-//! VGLALALA/vodka-rdna bbd26617 (v1.2.3). Only the D3D12 call is in SEH.
+//! upstream bbd26617 (v1.2.3). Only the D3D12 call is in SEH.
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicU64, Ordering};

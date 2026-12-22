@@ -10,6 +10,11 @@
 .settings-group .setting-info { overflow-wrap: anywhere; }
 .settings-group .setting-label-row { gap: 5px; }
 .settings-group mark { background: var(--accent-soft); color: var(--accent); }
+#settings-content #row-resolution .setting-desc {
+  display: block;
+  margin: 2px 0 0;
+  font-size: 12px;
+}
 .settings-group .quick-runtime { grid-column: 1 / -1; }
 .experimental-warning {
   padding: 12px 14px;
@@ -23,3 +28,6 @@
 .kb-conflict, .kb-conflict .link-btn { color: var(--warn); font-size: 13px; font-weight: 650; }
 .kb-conflict .link-btn { text-decoration: underline; }
 .settings-group .kb-pills { max-inline-size: 280px; }
+.adv-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.adv-section-head .adv-section-title { flex: 1 1 auto; }
+.section-reset { flex: none; height: 26px; padding-inline: 10px; font-size: 11.5px; }

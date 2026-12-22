@@ -1,5 +1,5 @@
 import { graphicsPresets, matchesPreset } from './graphics-presets'
-import { graphicsSummary } from './pages/play'
+import { gameFileWarning, graphicsSummary } from './pages/play'
 import { icons, pathsReady } from './controls'
 import { firstRunPlayHint, firstRunReady } from './pages/first-run'
 import { listSeparator, t } from './i18n'
@@ -8,36 +8,43 @@ import { playWhenDone, shadersReady } from './preparation'
 import { el, formatDuration, tx } from './render'
 import { state } from './state'
 import { esc } from './ui'
-import { updateMenu } from './updates'
 
 function actionbar(): string {
   return `<footer class="actionbar">
-    ${updateMenu()}
-    <button type="button" class="foot-status" id="foot-status" data-action="rail-status" title="${tx('Show details')}" hidden>
-      <strong id="rail-status-text"></strong>
-      <span id="rail-status-detail"></span>
-    </button>
-    <div class="shader-progress" id="shader-progress" hidden>
-      <div><span id="shader-pct" class="shader-pct">…</span><span id="shader-eta"></span></div>
-      <div class="progress-track indeterminate" id="shader-track" role="progressbar" aria-label="${tx('Shader preparation progress')}">
-        <div class="progress-fill" id="shader-fill"></div>
-      </div>
-    </div>
-    <label id="play-after-label" hidden>
-      <input type="checkbox" id="play-after">${tx('Play when done')}
-    </label>
-    <div class="key-hints" id="key-hints"></div>
-    <div class="launch-group">
-      <button type="button" class="btn primary btn-launch" id="topbar-launch" data-action="topbar-launch" disabled>
-        ${icons.play}<span>${tx('Play')}</span>
+    <div class="actionbar-left">
+      <button type="button" class="foot-status" id="foot-status" data-action="rail-status" title="${tx('Show details')}" hidden>
+        <span class="foot-status-dot" aria-hidden="true"></span>
+        <div class="foot-status-copy">
+          <strong id="rail-status-text"></strong>
+          <span id="rail-status-detail"></span>
+        </div>
       </button>
-      <button type="button" class="btn primary" id="launch-more" popovertarget="launch-menu" aria-label="${tx('More launch options')}" title="${tx('More launch options')}">${icons.chevron}</button>
-      <div class="action-menu" popover id="launch-menu" role="group" aria-label="${tx('More launch options')}">
-        <button type="button" data-process="play">${icons.play}<span id="launch-now">${tx('Play now (may stutter)')}</span></button>
-        <button type="button" data-action="prepare-play" id="prepare-play">${icons.shaders}${tx('Prepare & play')}</button>
-        <button type="button" data-process="shaders">${icons.shaders}${tx('Prepare shaders only')}</button>
-        <button type="button" data-jump-settings="game">${icons.settings}${tx('Launch options')}</button>
-        <button type="button" data-tab="Mods">${icons.mods}${tx('Mods')}</button>
+    </div>
+    <div class="actionbar-center">
+      <div class="shader-progress" id="shader-progress" hidden>
+        <div class="shader-progress-head"><span id="shader-pct" class="shader-pct">--</span><span id="shader-eta"></span></div>
+        <div class="progress-track indeterminate" id="shader-track" role="progressbar" aria-label="${tx('Shader preparation progress')}">
+          <div class="progress-fill" id="shader-fill"></div>
+        </div>
+      </div>
+      <label class="play-after" id="play-after-label" hidden>
+        <input type="checkbox" id="play-after"><span>${tx('Play when done')}</span>
+      </label>
+    </div>
+    <div class="actionbar-right">
+      <div class="key-hints" id="key-hints"></div>
+      <div class="launch-group">
+        <button type="button" class="btn primary btn-launch" id="topbar-launch" data-action="topbar-launch" disabled>
+          ${icons.play}<span>${tx('Play')}</span>
+        </button>
+        <button type="button" class="btn primary launch-more" id="launch-more" popovertarget="launch-menu" aria-label="${tx('More launch options')}" title="${tx('More launch options')}">${icons.chevron}</button>
+        <div class="action-menu" popover id="launch-menu" role="group" aria-label="${tx('More launch options')}">
+          <button type="button" data-process="play">${icons.play}<span id="launch-now">${tx('Play now (may stutter)')}</span></button>
+          <button type="button" data-action="prepare-play" id="prepare-play">${icons.shaders}${tx('Prepare & play')}</button>
+          <button type="button" data-process="shaders">${icons.shaders}${tx('Prepare shaders only')}</button>
+          <button type="button" data-jump-settings="game">${icons.settings}${tx('Launch options')}</button>
+          <button type="button" data-tab="Mods">${icons.mods}${tx('Mods')}</button>
+        </div>
       </div>
     </div>
   </footer>`
@@ -48,6 +55,8 @@ function statusText(): [string, string] {
   const activity = activityText()
   if (activity) return [activity, '']
   if (!firstRunReady()) return [firstRunPlayHint(), '']
+  const warning = gameFileWarning()
+  if (warning) return [warning, [t('System'), t('Health')].join(' → ')]
   const preset = graphicsPresets().find(matchesPreset)
   return [t('Ready to play'), [preset ? t(preset.label) : t('Custom'), graphicsSummary()].join(listSeparator())]
 }
@@ -100,7 +109,7 @@ function updateActionbar(): void {
   // The Play handler joins an automatic download. Manual installs own the files exclusively.
   const joining = state.starting && !!state.runtimeAuto?.active && !state.runtimeAuto.canceling
   const blocked = state.editingProfile || state.stopping || (!joining && (state.starting || state.runtimeBusy)) ||
-    state.updateInstalling || !!state.setupBusy
+    state.updateInstalling || !!state.setupBusy || !!state.benchmarkActive
   const label = active
     ? state.stopping ? (playing ? t('Stopping…') : t('Canceling…')) : playing ? t('Stop game') : t('Cancel')
     : joining ? t('Play now') : state.starting ? t('Starting…') : t('Play')

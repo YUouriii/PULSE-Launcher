@@ -1,5 +1,5 @@
 //! Radeon driver branch workarounds. Adapted from iceboerg00/larp-amd 5414ec2
-//! and LeagueRaINi's larp-amd #1026, via VGLALALA/vodka-rdna 6b35050 and 1d86ea3.
+//! and LeagueRaINi's larp-amd #1026, via upstream 6b35050 and 1d86ea3.
 //! Plain-condition rewriting runs across AMD shaders generally (silverspell03 #3969);
 //! `Skinning` keeps its per-program scope and leaves NVIDIA and WARP on their usual
 //! control flow.
@@ -54,7 +54,7 @@ impl Module {
 
     // Adapted from hodenbaer's #1489 (44b30536). Keep the existing AMD and shader gates.
     /// RDNA 3 can take the wrong side of a repeated count test after a
-    /// record search (LeagueRaINi, larp-amd#1026, VGLALALA, vodka#1162).
+    /// record search (LeagueRaINi, larp-amd#1026, VGLALALA, pulse#1162).
     /// A record other than -1 proves the first search ran. Fold only the
     /// repeated branch. Keeping the skip edge into the join is important:
     /// otherwise REUSE can share a handle from inside the divergent search

@@ -66,7 +66,7 @@ const MOST: u64 = 32 << 20;
 const STEP: u64 = 64 << 10;
 /// Let buffers made every frame keep reusing the spare under pressure.
 const SPARE_IDLE_MS: u64 = 5_000;
-/// VGLALALA's upstream 9cd83d07: one sweep interval past the budget.
+/// VGLALALA's vodka-rdna 9cd83d07: one sweep interval past the budget.
 const OVER_BUDGET_IDLE_MS: u64 = 1_000;
 
 /// A heap's size for [`Kind::CardTilesFixed`]. Port of the standalone
@@ -120,6 +120,7 @@ pub(crate) enum Kind {
 /// How many [`Kind`]s there are.
 const KINDS: usize = 6;
 const CARD_KINDS: [Kind; 3] = [Kind::Card, Kind::CardTilesFixed, Kind::CardGeometryTiles];
+const IDLE_PC_KINDS: [Kind; 2] = [Kind::ReadBack, Kind::Shared];
 
 /// A heap's size on a card with under [`SMALL_CARD`] of its own memory. A
 /// heap goes back only when every piece of it is free, and the buffers a
@@ -339,7 +340,7 @@ pub(crate) fn card_free_mb() -> [Option<u64>; 3] {
     CARD_KINDS.map(|kind| POOLS[kind as usize].try_lock().ok().map(|p| free_mb(&p.heaps)))
 }
 
-// Adapted from iPixzl/larp's upload burst handling. Keep PULSE's
+// Adapted from iPixzl/larp's upload burst handling. Keep VODKA's
 // independent heap kinds, variable sizes and card pressure policy.
 static GROWTH: [Mutex<()>; KINDS] = [const { Mutex::new(()) }; KINDS];
 // Foreground uploads and the speculative worker share one bounded gate.
@@ -447,15 +448,19 @@ pub(crate) fn second() {
     let headroom = crate::pipeline::avail_memory_headroom();
     let ram = ram_pressure(low_ram(), headroom);
     LOW_RAM.store(ram, Ordering::Relaxed);
+    // The order in which memory goes back is `crate::ram`'s. Storage's cache
+    // of unpacked reads goes with the layer's own reserves.
+    let give = crate::ram::second(ram, headroom);
     if let Some(report) = ON_RAM_PRESSURE.get() {
-        report(ram);
+        report(give);
     }
-    if ram {
+    if give {
         crate::pager::reclaim_kept();
         crate::mips::trim_read_pool();
+        offer_idle_spares(&IDLE_PC_KINDS, UPLOAD_IDLE_MS);
     }
     let video = crate::host::host().and_then(|h| h.video_memory());
-    let limit = upload_spares(ram, headroom, video, UPLOAD_SPARES.load(Ordering::Relaxed));
+    let limit = upload_spares(give, headroom, video, UPLOAD_SPARES.load(Ordering::Relaxed));
     UPLOAD_SPARES.store(limit, Ordering::Relaxed);
     crate::detile_gpu::trim_idle();
     let pressure = limit < UPLOAD_LIMIT;
@@ -543,6 +548,13 @@ fn retire_heaps(heaps: Vec<(Kind, Heap)>) {
     let reservation = reserve_release(&PENDING, bytes, UPLOAD_SPARES.load(Ordering::Relaxed), crate::cardmem::figures());
     let batch = ReleaseBatch { heaps, reservation };
     if batch.reservation.is_none() {
+        // Short of RAM the spares go in quick succession, often from a thread
+        // a frame waits for. The release thread takes one batch at a time and
+        // `crate::hostmem` counts it until it is destroyed. What it refuses
+        // goes here, as does everything on a card short of its own memory.
+        if low_ram() && let Some(queue) = crate::host::release_queue() {
+            drop(queue.offer(batch, bytes));
+        }
         return;
     }
     let worker = REAPER.get_or_init(|| {
@@ -676,15 +688,6 @@ fn grow(device: &ID3D12Device, kind: Kind, len: u64) -> Option<(ID3D12Heap, usiz
     };
     crate::made::at("heap of placed buffers", size);
     crate::hostmem::heap_of_pieces(kind.place(), size);
-    crate::residency::set_heap(
-        device,
-        &heap,
-        if CARD_KINDS.contains(&kind) {
-            crate::residency::Priority::Critical
-        } else {
-            crate::residency::Priority::Low
-        },
-    );
     crate::host::name(&heap, || heap_name(kind, size));
     let mut free = BTreeMap::new();
     if free_bytes > 0 {
@@ -730,31 +733,41 @@ fn retire_on_return(limit: usize, returned: usize, mut others: impl Iterator<Ite
     }
 }
 
+fn return_piece<H>(
+    heaps: &mut [Option<Heap<H>>],
+    kind: Kind,
+    heap: usize,
+    at: u64,
+    len: u64,
+    (limit, retain): (usize, bool),
+    now: impl FnOnce() -> u64,
+) -> Option<Heap<H>> {
+    let Some(Some(h)) = heaps.get_mut(heap) else { return None };
+    h.give_back(at, len);
+    if !h.empty() {
+        return None;
+    }
+    h.empty_since = Some(now());
+    let mut others = heaps.iter().enumerate().filter_map(|(i, h)| {
+        (i != heap && h.as_ref().is_some_and(Heap::empty)).then_some(i)
+    });
+    let retire = if kind == Kind::Upload && (retain || limit < UPLOAD_LIMIT) {
+        retire_on_return(limit, heap, others)
+    } else {
+        others.next().map(|_| heap)
+    };
+    retire.and_then(|i| heaps[i].take())
+}
+
 /// A piece free again: joined with the free pieces beside it. A heap it
 /// leaves empty is released unless it is its kind's spare (module comment,
 /// "Heaps go back").
 fn put_back(kind: Kind, heap: usize, at: u64, len: u64) {
     let retain = kind == Kind::Upload && crate::perf_flags::upload_heap_retain();
+    let limit = UPLOAD_SPARES.load(Ordering::Relaxed);
     let released = {
         let mut pool = pool(kind);
-        let Some(Some(h)) = pool.heaps.get_mut(heap) else { return };
-        h.give_back(at, len);
-        if !h.empty() {
-            return;
-        }
-        if kind.on_card() || kind == Kind::Upload {
-            h.empty_since = Some(crate::host::now_ms());
-        }
-        let mut others = pool.heaps.iter().enumerate().filter_map(|(i, h)| {
-            (i != heap && h.as_ref().is_some_and(Heap::empty)).then_some(i)
-        });
-        let limit = UPLOAD_SPARES.load(Ordering::Relaxed);
-        let retire = if kind == Kind::Upload && (retain || limit < UPLOAD_LIMIT) {
-            retire_on_return(limit, heap, others)
-        } else {
-            others.next().map(|_| heap)
-        };
-        retire.and_then(|i| pool.heaps[i].take())
+        return_piece(&mut pool.heaps, kind, heap, at, len, (limit, retain), crate::host::now_ms)
     };
     // The pool lock is gone before either deferred or immediate destruction.
     if let Some(heap) = released {
@@ -765,6 +778,9 @@ fn put_back(kind: Kind, heap: usize, at: u64, len: u64) {
 fn release(kind: Kind, released: Option<Heap>) {
     if let Some(h) = released {
         crate::hostmem::heap_of_pieces_gone(kind.place(), h.size);
+        if !kind.on_card() {
+            crate::ram::gave(crate::ram::Source::Heaps, h.size);
+        }
         COUNT[2].fetch_add(1, Ordering::Relaxed);
         drop(h);
     }
@@ -780,9 +796,9 @@ fn card_spare_idle_ms(f: crate::cardmem::Figures, tight: bool) -> Option<u64> {
     }
 }
 
-// Adapted from hodenbaer's PULSE #1541. A pool that cannot grow may
+// Adapted from hodenbaer's VODKA #1541. A pool that cannot grow may
 // still be able to serve the next allocation from its spare.
-fn trim_card_spare(growth: Growth, empty: bool, empty_since: Option<u64>, now: u64, idle_ms: u64) -> bool {
+fn trim_idle_spare(growth: Growth, empty: bool, empty_since: Option<u64>, now: u64, idle_ms: u64) -> bool {
     empty && growth.allowed(now) && empty_since.is_some_and(|since| now.saturating_sub(since) >= idle_ms)
 }
 
@@ -792,14 +808,19 @@ fn trim_card_spare(growth: Growth, empty: bool, empty_since: Option<u64>, now: u
 pub(crate) fn trim_idle_card_spare() {
     let Some(f) = crate::cardmem::figures() else { return };
     let Some(idle_ms) = card_spare_idle_ms(f, crate::cardmem::tight_budget()) else { return };
+    offer_idle_spares(&CARD_KINDS, idle_ms);
+}
+
+/// Hands one spare of each kind, empty for `idle_ms`, to the release thread.
+fn offer_idle_spares(kinds: &[Kind], idle_ms: u64) {
     let now = crate::host::now_ms();
     // Start the worker outside the pool lock. Only a nonblocking offer
     // happens under it, so a refused spare never disappears from the pool.
     let Some(queue) = crate::host::release_queue() else { return };
-    for kind in CARD_KINDS {
+    for &kind in kinds {
         let mut pool = pool(kind);
         let growth = pool.growth;
-        offer_idle_card_spare(&mut pool.heaps, growth, now, idle_ms, |heap| {
+        offer_idle_spare(&mut pool.heaps, growth, now, idle_ms, |heap| {
             let bytes = heap.size;
             // Keep hostmem charged through destruction. On refusal remove
             // the heap before ReleaseBatch::drop can uncharge or destroy it.
@@ -809,7 +830,7 @@ pub(crate) fn trim_idle_card_spare() {
     }
 }
 
-fn offer_idle_card_spare<H>(
+fn offer_idle_spare<H>(
     heaps: &mut [Option<Heap<H>>],
     growth: Growth,
     now: u64,
@@ -817,7 +838,7 @@ fn offer_idle_card_spare<H>(
     offer: impl FnOnce(Heap<H>) -> Option<Heap<H>>,
 ) {
     if let Some(slot) = heaps.iter_mut()
-        .find(|h| h.as_ref().is_some_and(|h| trim_card_spare(growth, h.empty(), h.empty_since, now, idle_ms)))
+        .find(|h| h.as_ref().is_some_and(|h| trim_idle_spare(growth, h.empty(), h.empty_since, now, idle_ms)))
     {
         *slot = slot.take().and_then(offer);
     }
@@ -1050,10 +1071,10 @@ mod tests {
         let mut heaps = [Some(Heap {
             heap: (), size, free: BTreeMap::from([(0, size)]), free_bytes: size, empty_since: Some(0),
         })];
-        offer_idle_card_spare(&mut heaps, Growth::Ready, 100, 100, Some);
+        offer_idle_spare(&mut heaps, Growth::Ready, 100, 100, Some);
         assert_eq!(fullest_fit(&heaps, size), Some((0, 0, size)));
         assert_eq!(heaps[0].as_ref().unwrap().empty_since, Some(0));
-        offer_idle_card_spare(&mut heaps, Growth::Ready, 101, 100, |_| None);
+        offer_idle_spare(&mut heaps, Growth::Ready, 101, 100, |_| None);
         assert!(heaps[0].is_none());
     }
 
@@ -1064,7 +1085,7 @@ mod tests {
         }
         for idle in [SPARE_IDLE_MS, OVER_BUDGET_IDLE_MS] {
             let cold = 1_000 + idle;
-            let trim = |growth, empty, since, now| trim_card_spare(growth, empty, since, now, idle);
+            let trim = |growth, empty, since, now| trim_idle_spare(growth, empty, since, now, idle);
             assert!(!trim(Growth::Ready, true, None, 20_000));
             assert!(!trim(Growth::Ready, true, Some(1_000), 999));
             assert!(!trim(Growth::Ready, true, Some(1_000), cold - 1));
@@ -1074,6 +1095,65 @@ mod tests {
             assert!(!trim(Growth::Unsupported, true, Some(1_000), cold));
             assert!(!trim(Growth::RetryAfter(cold + 1), true, Some(1_000), cold));
             assert!(trim(Growth::RetryAfter(cold), true, Some(1_000), cold));
+        }
+    }
+
+    #[test]
+    fn idle_pc_spare_trims_only_after_idle_window_and_when_growth_allowed() {
+        let cold = 1_000 + UPLOAD_IDLE_MS;
+        let trim = |growth, empty, since, now| trim_idle_spare(growth, empty, since, now, UPLOAD_IDLE_MS);
+        assert!(!trim(Growth::Ready, false, Some(1_000), cold));
+        assert!(!trim(Growth::Ready, true, None, cold));
+        assert!(!trim(Growth::Ready, true, Some(1_000), cold - 1));
+        assert!(trim(Growth::Ready, true, Some(1_000), cold));
+        assert!(!trim(Growth::Unsupported, true, Some(1_000), cold));
+        assert!(!trim(Growth::RetryAfter(cold + 500), true, Some(1_000), cold));
+        assert!(trim(Growth::RetryAfter(cold), true, Some(1_000), cold));
+
+        // Returning the final piece stamps `empty_since` for PC heaps, keeps one warm spare
+        // while younger than `UPLOAD_IDLE_MS`, and trims it once cold.
+        for kind in IDLE_PC_KINDS {
+            let mut heaps = vec![
+                Some(Heap {
+                    heap: kind,
+                    size: 64,
+                    free: BTreeMap::from([(0, 64)]),
+                    free_bytes: 64,
+                    empty_since: Some(500),
+                }),
+                Some(Heap {
+                    heap: kind,
+                    size: 64,
+                    free: BTreeMap::from([(0, 64)]),
+                    free_bytes: 64,
+                    empty_since: Some(500),
+                }),
+            ];
+            for idx in 0..2 {
+                let h = heaps[idx].as_mut().unwrap();
+                let (at, n) = h.first_fit(16).unwrap();
+                h.cut(at, n, 16);
+                let (at2, n2) = h.first_fit(16).unwrap();
+                h.cut(at2, n2, 16);
+                assert!(!h.empty());
+                assert_eq!(h.empty_since, None);
+            }
+            // Partial return keeps `empty_since == None` and retains the heap.
+            assert!(return_piece(&mut heaps, kind, 0, 0, 16, (0, false), || unreachable!()).is_none());
+            assert_eq!(heaps[0].as_ref().unwrap().empty_since, None);
+
+            // Final return stamps `empty_since` and keeps heap 0 as the single warm spare.
+            assert!(return_piece(&mut heaps, kind, 0, 16, 16, (0, false), || 1_000).is_none());
+            let spare = heaps[0].as_ref().unwrap();
+            assert!(spare.empty());
+            assert_eq!(spare.empty_since, Some(1_000));
+            assert!(!trim(Growth::Ready, spare.empty(), spare.empty_since, cold - 1));
+            assert!(trim(Growth::Ready, spare.empty(), spare.empty_since, cold));
+
+            // Emptying a second heap retires the extra empty heap immediately while keeping 1 spare.
+            assert!(return_piece(&mut heaps, kind, 1, 0, 16, (0, false), || unreachable!()).is_none());
+            assert!(return_piece(&mut heaps, kind, 1, 16, 16, (0, false), || 2_000).is_some());
+            assert!(heaps[0].is_some() && heaps[1].is_none());
         }
     }
 

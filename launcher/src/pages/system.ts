@@ -601,6 +601,11 @@ function renderSetupRow(check: SetupCheck): string {
 }
 
 function renderSetup(): string {
+  // Runtimes is a focused view of its own section; Health is the overview that
+  // also carries it at the bottom.
+  if (state.subTab === 'Runtimes') {
+    return `<div class="runtimes-stack system-page">${renderRuntimes()}</div>`
+  }
   const fixable = state.setupChecks.filter(isBulkSetupFix)
   const recommendations = state.setupChecks.filter(check => check.id !== 'setup' || !state.boot?.platform?.runnerChoices.length)
   const passed = recommendations.filter(check => check.status === 'ok')
@@ -639,7 +644,6 @@ function renderSetup(): string {
         <button type="button" class="btn" data-action="copy-diagnostics">${icons.copy}<span>${tx('Copy diagnostics')}</span></button>
         <button type="button" class="btn ghost" data-action="open-logs">${icons.folder}<span>${tx('Open Logs Folder')}</span></button>
       </aside></div>
-      ${renderRuntimes()}
     </div>`
 }
 

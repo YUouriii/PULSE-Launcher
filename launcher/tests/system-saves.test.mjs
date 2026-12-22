@@ -45,6 +45,18 @@ test('System puts failures first, keeps info visible and collapses only successf
   assert.match(s.renderHardware(), /Not reported/)
 })
 
+test('Runtimes shows only the runtime section while Health keeps the overview', () => {
+  const s = fixture()
+  s.subTab = 'Health'
+  const health = s.renderSetup()
+  assert.match(health, /PC recommendations/)
+  assert.doesNotMatch(health, /id="runtime-section"/)
+  s.subTab = 'Runtimes'
+  const runtimes = s.renderSetup()
+  assert.doesNotMatch(runtimes, /PC recommendations/)
+  assert.match(runtimes, /id="runtime-section"[^]*Recommended for your GPU/)
+})
+
 test('reviewed PC Setup changes get their own Review and Restore buttons and never join bulk fixes', () => {
   const s = fixture()
   s.setupChecks = [

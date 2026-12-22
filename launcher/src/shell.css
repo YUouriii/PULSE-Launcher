@@ -2209,7 +2209,7 @@ html[dir="rtl"] .select-native[data-option="resolution"]:has(option:checked:not(
 
 #shader-result {
   box-shadow: none;
-  margin: 0;
+  margin: 0 0 16px;
   background: var(--raise);
 }
 

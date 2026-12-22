@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1 - Benchmark download fix, separate Runtimes section and spacing
+
+### Fixes
+- **Benchmark:** VIrage is downloaded from the VODKA release that carries it, independent of PULSE's own version number, and the GTA HUB mirror is tried first because the upstream GitHub repository is unavailable.
+- **System:** Runtimes is its own section again; Health no longer repeats the same list.
+- **UI:** The shader preparation result no longer touches the card below it.
+- **Docs:** README downloads and community links point to PULSE.
+
 ## 1.0.0 - PULSE Launcher first release
 
 First release of the PULSE Launcher fork, based on PULSE 0.8.1.

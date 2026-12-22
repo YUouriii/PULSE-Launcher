@@ -27,14 +27,17 @@ use crate::{
 const VERSION: &str = "0.7.3.post1";
 const PACKAGE: &str = "virage-v0.7.3.post1-win-x64";
 // Built from audited VIrage v0.7.3 source (commit 051e97ea + shutdown/warmup fixes)
-// and hosted directly on VODKA's own GitHub / git.gtahub.st releases.
+// and hosted on VODKA's releases. The tag is VODKA's, not PULSE's: the launcher's
+// own version (1.0.0) has no VIrage asset.
+const VIRAGE_RELEASE: &str = "v0.9.0";
 const SHA256: &str = "6cf62eefc08fa4f4b754e2d645f490c2cffeb32c93f35244c0749e9d197d1423";
 
-fn download_urls(version: &str) -> [String; 3] {
+fn download_urls() -> [String; 3] {
     let asset = format!("{PACKAGE}.zip");
     [
-        format!("https://github.com/skuza-oss/vodka/releases/download/v{version}/{asset}"),
-        format!("https://git.gtahub.st/skuza/vodka/releases/download/v{version}/{asset}"),
+        // The GTA HUB mirror first: the GitHub repository can be unavailable.
+        format!("https://git.gtahub.st/skuza/vodka/releases/download/{VIRAGE_RELEASE}/{asset}"),
+        format!("https://github.com/skuza-oss/vodka/releases/download/{VIRAGE_RELEASE}/{asset}"),
         format!("https://github.com/skuza-oss/vodka/releases/latest/download/{asset}"),
     ]
 }
@@ -350,7 +353,7 @@ fn install(base: &Path, cancel: &CancellationToken) -> Result<Option<PathBuf>> {
         .build()?;
     let mut last_error = None;
     let mut archive = None;
-    for url in download_urls(crate::updater::CURRENT_VERSION) {
+    for url in download_urls() {
         if cancel.is_cancelled() {
             return Ok(None);
         }

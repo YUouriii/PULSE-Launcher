@@ -1061,7 +1061,213 @@ fn scheduling_line(now: std::time::Instant) {
             withheld = shed.slots(), "deferred lists: speculative shedding steps"
         );
     }
+    if breakdown_on() {
+        BREAKDOWN.report(frames);
+    }
 }
+
+/// `LARP_THIN_BREAKDOWN=1`: time each deferred submission on the calling
+/// thread and say every 5 s where that time went. Off: no clock is read for
+/// it and nothing is counted.
+fn breakdown_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| opt_in_flag(std::env::var("LARP_THIN_BREAKDOWN").ok().as_deref()))
+}
+
+/// [`Breakdown`]'s log2 buckets, in quarters (at most a quarter above their
+/// floor), and the most submitting threads it tells apart.
+const BUCKETS: usize = 256;
+const THREADS_MOST: usize = 8;
+
+/// The bucket a microsecond count falls in.
+fn bucket(us: u64) -> usize {
+    let us = us.max(1);
+    let log = (63 - us.leading_zeros()) as usize;
+    let quarter = if log >= 2 { ((us >> (log - 2)) & 3) as usize } else { 0 };
+    (log * 4 + quarter).min(BUCKETS - 1)
+}
+
+/// The least value in a bucket: what [`percentile`] can promise.
+fn bucket_floor(bucket: usize) -> u64 {
+    let log = bucket / 4;
+    if log >= 2 {
+        (1 << log) + (bucket % 4) as u64 * (1 << (log - 2))
+    } else {
+        1 << log
+    }
+}
+
+/// The `percent` percentile of `count` samples, from their buckets: the
+/// bucket's floor, so at most a quarter under the true value.
+fn percentile(hist: &[u64], count: u64, percent: u64) -> u64 {
+    if count == 0 {
+        return 0;
+    }
+    let want = (count * percent).div_ceil(100);
+    let mut seen = 0;
+    for (bucket, n) in hist.iter().enumerate() {
+        seen += n;
+        if seen >= want {
+            return bucket_floor(bucket);
+        }
+    }
+    bucket_floor(BUCKETS - 1)
+}
+
+/// One submission's time on the calling thread, split by what it was in.
+struct Timed {
+    closed_us: u64,
+    inline_us: u64,
+    sleep_own_us: u64,
+    sleep_other_us: u64,
+    total_us: u64,
+    inline_lists: usize,
+    waits_own: usize,
+    waits_other: usize,
+    /// Own-list waits that were woken, that timed out, and that slept while no
+    /// worker owned the chunk; and the workers running at each of them.
+    own_notified: usize,
+    own_timed_out: usize,
+    own_unowned: usize,
+    active_sum: u64,
+}
+
+thread_local! {
+    /// Which of [`Breakdown::threads`] this thread counts in.
+    static SUBMITTER_SLOT: usize = {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        NEXT.fetch_add(1, Relaxed).min(THREADS_MOST - 1)
+    };
+}
+
+/// What [`Timed`] samples add up to over a 5 s window, when
+/// [`breakdown_on`] asked for them.
+struct Breakdown {
+    submits: AtomicU64,
+    closed_us: AtomicU64,
+    inline_us: AtomicU64,
+    sleep_own_us: AtomicU64,
+    sleep_other_us: AtomicU64,
+    total_us: AtomicU64,
+    inline_lists: AtomicU64,
+    waits_own: AtomicU64,
+    waits_other: AtomicU64,
+    own_notified: AtomicU64,
+    own_timed_out: AtomicU64,
+    own_unowned: AtomicU64,
+    active_sum: AtomicU64,
+    most_us: AtomicU64,
+    most_sleep_us: AtomicU64,
+    /// Per submission totals, and single waits that slept.
+    totals: [AtomicU64; BUCKETS],
+    sleeps: [AtomicU64; BUCKETS],
+    /// Submissions per thread, by the slot it took on first use.
+    threads: [AtomicU64; THREADS_MOST],
+}
+
+impl Breakdown {
+    const EMPTY: Self = Self {
+        submits: AtomicU64::new(0),
+        closed_us: AtomicU64::new(0),
+        inline_us: AtomicU64::new(0),
+        sleep_own_us: AtomicU64::new(0),
+        sleep_other_us: AtomicU64::new(0),
+        total_us: AtomicU64::new(0),
+        inline_lists: AtomicU64::new(0),
+        waits_own: AtomicU64::new(0),
+        waits_other: AtomicU64::new(0),
+        own_notified: AtomicU64::new(0),
+        own_timed_out: AtomicU64::new(0),
+        own_unowned: AtomicU64::new(0),
+        active_sum: AtomicU64::new(0),
+        most_us: AtomicU64::new(0),
+        most_sleep_us: AtomicU64::new(0),
+        totals: [const { AtomicU64::new(0) }; BUCKETS],
+        sleeps: [const { AtomicU64::new(0) }; BUCKETS],
+        threads: [const { AtomicU64::new(0) }; THREADS_MOST],
+    };
+
+    fn add(&self, t: Timed) {
+        self.submits.fetch_add(1, Relaxed);
+        self.closed_us.fetch_add(t.closed_us, Relaxed);
+        self.inline_us.fetch_add(t.inline_us, Relaxed);
+        self.sleep_own_us.fetch_add(t.sleep_own_us, Relaxed);
+        self.sleep_other_us.fetch_add(t.sleep_other_us, Relaxed);
+        self.total_us.fetch_add(t.total_us, Relaxed);
+        self.inline_lists.fetch_add(t.inline_lists as u64, Relaxed);
+        self.waits_own.fetch_add(t.waits_own as u64, Relaxed);
+        self.waits_other.fetch_add(t.waits_other as u64, Relaxed);
+        self.own_notified.fetch_add(t.own_notified as u64, Relaxed);
+        self.own_timed_out.fetch_add(t.own_timed_out as u64, Relaxed);
+        self.own_unowned.fetch_add(t.own_unowned as u64, Relaxed);
+        self.active_sum.fetch_add(t.active_sum, Relaxed);
+        self.most_us.fetch_max(t.total_us, Relaxed);
+        let sleep = t.sleep_own_us + t.sleep_other_us;
+        self.most_sleep_us.fetch_max(sleep, Relaxed);
+        self.totals[bucket(t.total_us)].fetch_add(1, Relaxed);
+        if sleep != 0 {
+            self.sleeps[bucket(sleep)].fetch_add(1, Relaxed);
+        }
+        self.threads[SUBMITTER_SLOT.with(|slot| *slot)].fetch_add(1, Relaxed);
+    }
+
+    /// Says the window's split and starts another. `frames`: what the window
+    /// covered, for the per-frame figures.
+    fn report(&self, frames: f64) {
+        let submits = self.submits.swap(0, Relaxed);
+        if submits == 0 {
+            return;
+        }
+        let take = |n: &AtomicU64| n.swap(0, Relaxed);
+        let (closed, inline) = (take(&self.closed_us), take(&self.inline_us));
+        let (sleep_own, sleep_other) = (take(&self.sleep_own_us), take(&self.sleep_other_us));
+        let total = take(&self.total_us);
+        let sleep = sleep_own + sleep_other;
+        let other = total.saturating_sub(closed + inline + sleep);
+        let mut totals = [0u64; BUCKETS];
+        let mut sleeps = [0u64; BUCKETS];
+        for (i, n) in self.totals.iter().enumerate() {
+            totals[i] = n.swap(0, Relaxed);
+        }
+        for (i, n) in self.sleeps.iter().enumerate() {
+            sleeps[i] = n.swap(0, Relaxed);
+        }
+        let slept: u64 = sleeps.iter().sum();
+        let threads: Vec<u64> = self.threads.iter().map(|n| n.swap(0, Relaxed)).filter(|&n| n != 0).collect();
+        let (waits_own, waits_other) = (take(&self.waits_own), take(&self.waits_other));
+        let frames = frames.max(1.0);
+        let per_frame = |us: u64| us as f64 / 1e3 / frames;
+        let ms = |us: u64| us as f64 / 1e3;
+        tracing::info!(
+            submits,
+            per_frame = format_args!("{:.2}", submits as f64 / frames),
+            closed_ms = format_args!("{:.2}", per_frame(closed)),
+            inline_ms = format_args!("{:.2}", per_frame(inline)),
+            sleep_own_ms = format_args!("{:.2}", per_frame(sleep_own)),
+            sleep_other_ms = format_args!("{:.2}", per_frame(sleep_other)),
+            other_ms = format_args!("{:.2}", per_frame(other)),
+            inline_lists = take(&self.inline_lists),
+            waits_own,
+            waits_other,
+            own_notified = take(&self.own_notified),
+            own_timed_out = take(&self.own_timed_out),
+            own_unowned = take(&self.own_unowned),
+            active_mean = format_args!("{:.2}", take(&self.active_sum) as f64 / (waits_own + waits_other).max(1) as f64),
+            most_ms = format_args!("{:.1}", ms(take(&self.most_us))),
+            most_sleep_ms = format_args!("{:.1}", ms(take(&self.most_sleep_us))),
+            total_ms_p50 = format_args!("{:.1}", ms(percentile(&totals, submits, 50))),
+            total_ms_p95 = format_args!("{:.1}", ms(percentile(&totals, submits, 95))),
+            total_ms_p99 = format_args!("{:.1}", ms(percentile(&totals, submits, 99))),
+            sleep_ms_p50 = format_args!("{:.1}", ms(percentile(&sleeps, slept, 50))),
+            sleep_ms_p95 = format_args!("{:.1}", ms(percentile(&sleeps, slept, 95))),
+            sleep_ms_p99 = format_args!("{:.1}", ms(percentile(&sleeps, slept, 99))),
+            threads = ?threads,
+            "deferred lists: a submission's time on the calling thread, ms per frame unless named",
+        );
+    }
+}
+
+static BREAKDOWN: Breakdown = Breakdown::EMPTY;
 
 /// Recordings with words to translate, waiting for a thread.
 static READY: Mutex<ReadyQueue> = Mutex::new(ReadyQueue::new());
@@ -3890,7 +4096,7 @@ impl Batch {
         } else {
             (0, Placed::apart())
         };
-        let closed_us = if trace_us() != 0 { began.elapsed().as_micros() as u64 } else { 0 };
+        let closed_us = if trace_us() != 0 || breakdown_on() { began.elapsed().as_micros() as u64 } else { 0 };
         Batch { out, slots, pending, priority, placed, placer, lists: lists.len(), began, closed_us }
     }
 
@@ -4074,10 +4280,22 @@ impl Batch {
         let threshold = trace_us();
         let by_size = largest_first();
         let demand_boost = priority_mode() == PriorityMode::Demand;
+        let breakdown = breakdown_on();
+        // The trace timers are read for the breakdown too: they are the same
+        // clock reads, and the per-event line still needs `threshold`.
+        let time = threshold != 0 || breakdown;
         let mut inline_us = 0u64;
         let mut sleep_us = 0u64;
+        let mut sleep_own_us = 0u64;
+        let mut sleep_other_us = 0u64;
         let mut inline_lists = 0usize;
         let mut waits = 0usize;
+        let mut waits_own = 0usize;
+        let mut waits_other = 0usize;
+        let mut own_notified = 0usize;
+        let mut own_timed_out = 0usize;
+        let mut own_unowned = 0usize;
+        let mut active_sum = 0u64;
         let mut tail_boosts = 0usize;
         let incomplete = pending.len();
         if !pending.is_empty() || !placed.waits.is_empty() {
@@ -4089,7 +4307,7 @@ impl Batch {
                 }
             }
             let mut run_inline = |rec: Arc<Recording>| {
-                let start = (threshold != 0).then(std::time::Instant::now);
+                let start = time.then(std::time::Instant::now);
                 rec.run_guarded();
                 if let Some(start) = start {
                     inline_us += start.elapsed().as_micros() as u64;
@@ -4171,7 +4389,15 @@ impl Batch {
                     {
                         let inner = held(&rec.inner);
                         if !settled_unlocked(rec, &inner, placer) {
+                            let start = time.then(std::time::Instant::now);
                             rec.wait_for_change(inner, true, std::time::Duration::from_millis(2));
+                            if let Some(start) = start {
+                                let us = start.elapsed().as_micros() as u64;
+                                sleep_us += us;
+                                waits += 1;
+                                sleep_other_us += us;
+                                waits_other += 1;
+                            }
                         }
                     }
                     continue;
@@ -4202,11 +4428,26 @@ impl Batch {
                 let inner = held(&target.inner);
                 if !target.done() && !(gap.is_some() && target.cut.load(Acquire)) {
                     let candidate = tail_boost().map(|tail| (tail, target.owner.load(Acquire)));
-                    let start = (threshold != 0).then(std::time::Instant::now);
+                    // Whether a thread of ours is at the chunk, or it sleeps
+                    // queued with none: a different fix for each.
+                    let (owned, active) = if breakdown {
+                        (target.owner.load(Acquire) != 0, ACTIVE_WORKERS.load(Acquire) as u64)
+                    } else {
+                        (false, 0)
+                    };
+                    let start = time.then(std::time::Instant::now);
                     let notified = target.wait_for_change(inner, true, std::time::Duration::from_millis(5));
                     if let Some(start) = start {
-                        sleep_us += start.elapsed().as_micros() as u64;
+                        let us = start.elapsed().as_micros() as u64;
+                        sleep_us += us;
                         waits += 1;
+                        sleep_own_us += us;
+                        waits_own += 1;
+                        if breakdown {
+                            if notified { own_notified += 1 } else { own_timed_out += 1 }
+                            if !owned { own_unowned += 1 }
+                            active_sum += active;
+                        }
                     }
                     if !notified {
                         check_ready = steal;
@@ -4243,6 +4484,22 @@ impl Batch {
         // (Its recordings stay its own until it is dropped, which whoever
         // submits does once the queue has taken these lists: [`Placing`].)
         let total_us = (thin_t0.elapsed().as_micros() as u64).saturating_sub(send_us);
+        if breakdown {
+            BREAKDOWN.add(Timed {
+                closed_us,
+                inline_us,
+                sleep_own_us,
+                sleep_other_us,
+                total_us,
+                inline_lists,
+                waits_own,
+                waits_other,
+                own_notified,
+                own_timed_out,
+                own_unowned,
+                active_sum,
+            });
+        }
         crate::host::note_hitch_us(crate::host::HITCH_THIN_WAIT, total_us);
         if threshold != 0 && total_us >= threshold {
             tracing::info!(
@@ -6527,6 +6784,57 @@ mod scheduler_tests {
         }
         let value = std::env::var("LARP_THIN_TAIL_BOOST").ok();
         assert_eq!(tail_boost().is_some(), TailBoost::requested(value.as_deref(), priority_mode()));
+    }
+
+    #[test]
+    fn a_breakdown_bucket_keeps_a_value_within_a_quarter() {
+        assert_eq!(bucket(0), bucket(1));
+        for us in [1u64, 7, 250, 1_000, 15_000, 33_000, 250_000, 2_000_000, u64::MAX] {
+            let floor = bucket_floor(bucket(us));
+            assert!(floor <= us, "{us} in {floor}");
+            assert!((floor as f64) >= us as f64 * 0.7, "{us} in {floor}");
+        }
+    }
+
+    #[test]
+    fn a_breakdown_percentile_follows_the_samples() {
+        let mut hist = [0u64; BUCKETS];
+        for us in [1_000u64, 2_000, 3_000, 4_000, 5_000] {
+            hist[bucket(us)] += 1;
+        }
+        assert_eq!(percentile(&hist, 0, 50), 0);
+        assert!((2_000..=3_000).contains(&percentile(&hist, 5, 50)));
+        assert!((4_000..=5_000).contains(&percentile(&hist, 5, 95)));
+        assert!(percentile(&hist, 5, 99) >= 4_000);
+    }
+
+    #[test]
+    fn a_breakdown_adds_up_the_parts_of_a_submission() {
+        let b = Breakdown::EMPTY;
+        b.add(Timed {
+            closed_us: 100,
+            inline_us: 200,
+            sleep_own_us: 300,
+            sleep_other_us: 400,
+            total_us: 1_000,
+            inline_lists: 2,
+            waits_own: 1,
+            waits_other: 1,
+            own_notified: 1,
+            own_timed_out: 0,
+            own_unowned: 1,
+            active_sum: 5,
+        });
+        assert_eq!(b.submits.load(Relaxed), 1);
+        assert_eq!(b.total_us.load(Relaxed), 1_000);
+        assert_eq!(b.totals[bucket(1_000)].load(Relaxed), 1);
+        assert_eq!(b.sleeps[bucket(700)].load(Relaxed), 1);
+        assert_eq!(b.most_us.load(Relaxed), 1_000);
+        assert_eq!(b.most_sleep_us.load(Relaxed), 700);
+        assert_eq!(b.inline_lists.load(Relaxed), 2);
+        assert_eq!(b.own_notified.load(Relaxed), 1);
+        assert_eq!(b.own_unowned.load(Relaxed), 1);
+        assert_eq!(b.active_sum.load(Relaxed), 5);
     }
 
     fn tail_candidate(slots: &[WorkerSlot], index: usize) -> (Recording, u64) {

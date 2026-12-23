@@ -4,6 +4,536 @@ Evidence-first baseline for the launcher fork. Read
 [performance.md](performance.md) before turning any item here into a claim:
 a build or a log alone does not establish a gameplay win.
 
+> **Status (2026-12-23):** the first section below is the current PULSE 1.0.1
+> deep audit. The Dec 19-20 sections that follow are the pre-merge VODKA/PULSE
+> baseline and P0 capture; keep them as historical evidence, not as the current
+> state. No defaults or budgets were changed by this audit.
+
+## PULSE 1.0.1 deep performance audit (2026-12-23)
+
+This audit covers the runtime execution pipeline end to end (loader/runtime/HLE,
+GPU command recording and submission, list translation, streaming/memory, frame
+pacing) and the launcher's launch setup. It deliberately excludes graphics
+preset/resolution/upscaler tuning, overclocking, Windows power tweaks and
+launcher cosmetics. The goal is throughput and frame-time stability: fewer CPU
+milliseconds per submitted frame, fewer translation stalls, less allocator and
+lock overhead, and less memory churn without changing visual intent.
+
+### Scope, machine, data and limits
+
+| | |
+| --- | --- |
+| Checkout | `D:\projects\pulse`, branch `pulse/launcher-v1`, HEAD `f31b296` (PULSE 1.0.1) |
+| CPU | AMD Ryzen 7 5700, 8C/16T |
+| GPU | NVIDIA RTX 5060 8 GB, driver 32.0.16.2147 (NVIDIA 621.47) |
+| Memory | 15.9 GB RAM, 16 GB pagefile |
+| Display | 1920x1080 @ 179 Hz |
+| Live settings (unchanged) | DLSS Balanced, DLSS frame generation 3x, Reflex Boost, Ray Reconstruction on, Frame Warp on, full reflections on, texture detail 1 level down, draw scale 80%, crowd/traffic 65%, RT hardware, Series S, full shader preparation, async compute on |
+| Telemetry | `%APPDATA%\app.yuouriii.pulse\logs\launcher.log` (20,461 lines, 7.1 MB) parsed with `python scripts/pulse-scorecard.py` into `%TEMP%\opencode\score-all.json` |
+| Build ID in log | `f31b296bfc76-20261222215115` |
+| Code read | `docs/development/architecture.md`, `larp-gpu` submission/translation/texture/memory paths, `larp-hle` settings/streaming/DStorage, loader/launcher process setup, `scripts/pulse-scorecard.py` |
+
+**Evidence limits.** Logs report about 5 s/all-window percentile summaries, not
+raw frame times, so the scorecard's 1% low is an estimate from median P99
+window intervals. Session 2 covers 216 minutes and contains pauses/relaunches;
+session 1 is an 18.6 minute first run and shows a different GPU-wait profile.
+The log analyzer uses `--split-gap` defaults and merged the long session. No
+clean locked-route A/B capture exists yet for PULSE 1.0.1; the existing
+diagnostics+Tracy capture from Dec 20 predates the VODKA v0.9.0 merge and is
+not driving-complete. Therefore the conclusions below distinguish measured
+facts from attribution hypotheses.
+
+### Measured baseline (current log)
+
+| Metric | Session 1 (22:09Z, 18.6 min) | Session 2 (22:28Z-02:04Z, 216 min) |
+| --- | ---: | ---: |
+| Base fps mean / p50 / p10 / p90 | 29.9 / 27.2 / 22.2 / 60.0 | 35.3 / 31.2 / 25.8 / 60.0 |
+| Draws/frame p50 | 5,760 | 4,870 (tail reports up to ~12k) |
+| Window frame interval ms p50 / p95 / p99 / worst | 35.9 / 44.4 / 52.5 / 5,948 | 31.6 / 39.4 / 43.9 / 5,745 |
+| Estimated 1% low fps | 19.0 | 22.8 |
+| Hitches / minute | 25.3 | 7.0 |
+| Hitch dt p50 / p90 / p99 / max ms | 211 / 397 / 1,611 / 5,948 | 79 / 126 / 402 / 5,745 |
+| Dominant hitch component counts | `gpu_wait` 187, `prep` 115, `thin_wait` 60, `present` 58, `reflex` 24, `pso_wait` 16 | `thin_wait` 746, `prep` 635, `reflex` 84, `pso_wait` 26, `gpu_wait` 17 |
+| `prep_ms` when present (mean / p50 / p95 / max) | 20.7 / 13.7 / 27.8 / 1,088 ms | 17.7 / 15.3 / 29.0 / 742 ms |
+| `thin_wait_ms` present (mean / p50 / p95 / max) | 26.7 / 10.9 / 63.9 / 850 ms | 28.6 / 16.8 / 72.7 / 4,415 ms |
+| `gpu_wait_ms` present (mean / max) | 151.8 / 923 ms (252 events) | 255.9 / 1,162 ms (20 events) |
+| `reflex_ms` present (mean / p95) | 12.6 / 30.6 ms | 9.4 / 30.6 ms |
+| `copies_ms` / `copyback_ms` mean | 0.33 / 0.10 ms | 0.28 / 0.14 ms |
+| `heapfeed_ms` / `residency_ms` mean | 0.46 / 0.06 ms | 0.65 / 0.05 ms |
+| `sendprep` samples / calls / busy fraction | 219 / 177,515 / 0.56 | 2,560 / 2,678,720 / 0.544 |
+| RAM working set p50 / free RAM min-p50 | 7,576 MB / 243-998 MB | 6,311 MB / 600-1,548 MB |
+| Card used max / budget p50 | 6,709 / 6,992 MB | 6,712 / 6,941 MB |
+| Streamed pool p50 / budget / pressure events | 2,546 / 3,977 MB / 12 | 2,643 / 3,977 MB / 96 |
+| Heap moved p50 / dropped p50 | 165 MB / 3,280 | 3,824 MB / 26,941 |
+| Shader shed count total | 23,637 | 8,509 |
+
+Per-window tail lines in session 2 show 30-31 fps frames around 33 ms with
+which `prep_ms` 10-12 ms and 4.8k-12k draws/frame; hitch lines of 65-136 ms
+carry `prep_ms` 8-64.5 ms, `thin_wait_ms` 6.9-42.6 ms, and occasional
+`reflex_ms` 0-34.1 ms. Card summaries show `card_mb` near budget
+(6,283-6,712 / ~6,941-6,992 MB), `over_target_samples=550/900`,
+`no_room=6,904`, `pool_mb=2,908/3,977`, `level=2`, `pipelines=13,167`.
+`sendprep` per-5s lines report real positive `ms_gained_per_frame` (for
+example 0.42-1.17 ms/frame at 02:04 with 1-3 groups per frame and
+`outside_steps_ms_per_submission` ~0.6-1.3 ms), while the old scorecard
+aggregate read `0.0` because it summed already-per-frame window values and
+divided by total frames. The fixed scorecard reports frame-weighted averages:
+**0.03 ms/frame** in session 1 and **0.21 ms/frame** in session 2 (positive
+but small, confirming that send-as-prepared is not currently hiding most of
+`prep_ms`).
+
+### Execution-pipeline architecture map
+
+```
+Title render/worker threads
+  -> ID3D12GraphicsCommandList / queue ExecuteCommandLists (larp-hle + larp-gpu)
+  -> list.rs: list recording, cuts, memory-value waits, recycling
+     -> list/thin.rs (deferred lists, default on):
+          console words -> CHUNK=384-word recordings -> 8 translator workers
+          (demand_above_normal, largest_first, early_priority/early_large)
+          -> host lists; submission waits on translation (thin_wait_ms)
+     -> queue.rs: submission ordering / submit-ahead, held lists and fences
+  -> Host::submit (host.rs; serialized by SubmissionGuard):
+       1. prepare_copies: snapshot relay line, gather deferred Step copy/refresh/
+          fill/GpuWrite records into TLS SubmitCopies, optional card planning
+       2. settle / relay waits where dependencies require
+       3. thread-local scratch lists: object_send, pieces_send, small_send,
+          heap_send (heapfeed), copy_batch (copy_stream planner)
+       4. per-list run_deferred: replay deferred steps (title-buffer copies,
+          refreshes, fills, host closures, declared shader writes)
+       5. shadow::take_snapshots, card_before (card copies/compare), texture_send:
+            mips_send -> mips::submission/land_needed/take (OPS mutex)
+            texevents::take (global QUEUE mutex, filled_watch, uploads/mirrors/
+              unbind/changed_mips) -> texture_drain (D3D12 barrier/copy list)
+            card_before -> shadow copies, declared_writes
+       6. close_prelude / prelude sends, copy queue flush, signal copies,
+          sparse/poolheap tile mappings
+       7. send_groups (ExecuteCommandLists groups + fence Signal) and
+          async send-as-prepared split at closed boundaries (sendprep.rs)
+       8. non-late synchronous path: wait for card event (gpu_wait_ms)
+       9. card_back, hand_back; late path returns a Sent flight whose
+          completion is landed on the relay thread: relay_card_back,
+          relay_hand_back, release(flight) per flight (shadow range release),
+          writes/signals; landed lists recycled
+  -> GPU: graphics/compute queues, DLSS frame generation, Reflex pacing/
+     frame warp, presentation (host present path)
+```
+
+Supporting subsystems on the same path:
+
+- **Texture/mip residency and uploads** (`texevents.rs`, `mips.rs`,
+  `texheap.rs`, `descriptor/stage.rs`): address-keyed registry, sharded
+  texture reader threads (`texture_shards`), upload arena thread, uploads/
+  mirrors/lingers/holds, mip handle ops queue, kept-mip store and background
+  compaction (`CompactionMode::Worker`, `compact_textures`), filled-level
+  watch every `WATCH_FRAMES=8` frames.
+- **Streamed resource paging** (`pager.rs`, `larp-hle/src/modules/dstorage.rs`,
+  `heapfeed.rs`, `cardmem.rs`): DStorage priority lanes and 4 workers, pager
+  buddy allocator with elastic budget (3,977 MB), host texture heap placement
+  and compaction, card budget/target pressure regulator and streaming
+  pressure level, fed-heap scatter/direct feed.
+- **CPU allocation/retirement**: mimalloc global allocator in `apps/larp`,
+  TLS scratch reuse in `Host::submit`/`draw`/`sendprep`, retirement queues and
+  release thread (`release_later`, copy lists, scratch chunks), slotfree
+  deferred view-slot returns.
+- **Translator/pipeline cache** (`larp-shader`, `pipeline.rs`,
+  `shader_cache.rs`, `shader_replace.rs`, `apps/larp`): offline shader
+  preparation (25,758 pipelines for 25,985 shaders in the 1.0.1 prep log),
+  runtime PSO creation and bind trace (`pso_wait_ms`), shader cache shedding
+  under memory pressure.
+- **Launcher and loader** (`launcher/src-tauri`, `apps/larp`,
+  `crates/larp-loader`, `larp-hle` settings/services): launcher constructs
+  environment/args, checks overrides and starts `pulse.exe`; Play Boost closes
+  a configured app list and requests services (needs elevation to stop
+  services); loader handles image validation/patches and startup; in-game
+  hooks/HLE provide filesystem, DStorage, input, settings. This layer is not
+  on the measured per-frame hitch components; startup and prepare-mode work
+  affect first-run time and pipeline cache readiness rather than steady-state
+  frame cost.
+
+### Findings: what is measured vs hypothesis
+
+**Measured (current log and source):**
+
+1. **The dominant steady-state cost is CPU-side command preparation and list
+   translation, not GPU wait or copy bandwidth.** `prep_ms` (~17.7-20.7 ms mean
+   when present; p95 ~29 ms) and `thin_wait_ms` (~28 ms mean; p95 ~64-73 ms)
+   dominate hitch attribution in the long session (746 + 635 dominant events).
+   `copies_ms`, `copyback_ms`, `heapfeed_ms` and `residency_ms` are each well
+   under 1 ms on average in the same log. `gpu_wait_ms` is rare in the long
+   session (17 dominant) but catastrophic when it occurs (up to 1.16 s).
+2. **The workload is high draw count.** Gameplay reports 4.8k-12k draws per
+   frame with base fps around 26-35. At 30 fps, 5k-10k draws leave only a few
+   microseconds per draw of CPU budget; any per-draw descriptor resolution,
+   barrier emission, state check or allocator call adds up directly in
+   `prep_ms`.
+3. **Deferred translation is active and waiting.** Logs show deferred lists
+   default on with 8 translators on 16 threads (workers resolve to `cap6`);
+   `thin_wait_ms` is present on nearly every hitch report and is the largest
+   dominant hitch component in session 2. Send-as-prepared split is active
+   (splits 3-120 per 5 s, 0 order violations) but average gain is ~1 ms/frame
+   at best, not enough to hide a 15-20 ms preparation.
+4. **VRAM sits at the target and the streaming regulator is active.** Card use
+   is 6.3-6.7 GB against ~6.9-7.0 GB budget, over-target samples are common
+   (`550/900` in the latest summary), streamed pool 2.5-3.0 GB of 3,977 MB, 96
+   streaming-pressure transitions in session 2, `level` up to 2, `no_room`
+   thousands, heap `moved_mb` p50 3.8 GB / dropped p50 26.9k over the long
+   session. `refused=0` and `shortage=0`: the title's demand is admitted and
+   pressure is handled by thinning/compaction, not by refusing loads.
+5. **System RAM is tight and is an environmental amplifier.** Working set p50
+   is 6.3-7.6 GB on a 15.9 GB machine; free RAM falls to 243-600 MB and stays
+   under ~1.5 GB at median in the long session. Hard page faults/descheduling
+   can inflate `prep_ms`/`thin_wait_ms` without any explicit wait in the
+   runtime; this was already observed in the Dec 20 P0 run and remains likely.
+6. **Hot-path per-submission fixed work still exists in source.** Every
+   submission creates `CopyBatch::new()` instead of reusing TLS, locks the
+   global `mips::OPS` mutex in `mips::take()` even when empty, locks
+   `texevents::QUEUE` in `texevents::take()` and calls `filled_watch()` every
+   submission (the watch itself is amortized over `WATCH_FRAMES=8`), and
+   `release(flight)` on flight landing clones `flight.back` and performs
+   linear `find`/`contains` scans per closed group. These are concrete overhead
+   sites, but their absolute size relative to per-draw recording must be
+   measured with diagnostic counters before claiming a gameplay delta.
+7. **Scorecard instrumentation has a reporting defect.** `sendprep` aggregate
+   `gained_ms_per_frame` is computed as a sum of per-window per-frame values
+   divided by total frames, so it displays 0.0 despite positive per-window
+   lines. This must be fixed before using the scorecard as an A/B acceptance
+   metric.
+
+**Hypotheses needing diagnostic capture, not assumptions:**
+
+- **How much of `prep_ms` is D3D12 draw recording vs descriptor staging vs
+  shadow refresh/copy-back vs texture event draining vs page faults.** The
+  existing submit zones (`texture_send`, `card_before`, `steps of a list`, etc.)
+  and diagnostics counters (`texevents::report`, `mips::line`, `pager::line`,
+  `heapfeed::line`, `dstorage::stats`) are already present but were not
+  captured cleanly for PULSE 1.0.1. Whole-session Tracy from Dec 20 had
+  `submit: texture_send` 1,334.7 s / 471,379 calls / 2.83 ms mean and
+  `texture events: take` 100.7 s, but that build/run included diagnostics and
+  menu/prep work and is not comparable to release gameplay.
+- **Whether `thin_wait_ms` is mostly translator worker scheduling contention,
+  submit-thread descheduling from page faults, or host-side replay load inside
+  translation.** Thread-count experiments in the old audit were confounded by
+  drifted settings and are not reusable.
+- **Whether compaction bursts (`moved_mb`/`dropped`) cause the long `prep_ms`
+  tail or are merely correlated with streaming load.** Card summaries are on
+  900-frame windows and too coarse for per-hitch attribution.
+- **Whether shader/PSO waits are serialization or first-use compilation.** PSO
+  waits are rare (29-31 events) but average 116-129 ms when present; pipeline
+  count is ~13k, with 25.8k offline-prepared pipelines. Need the existing
+  `bind_trace`/diagnostics path on a clean drive before changing lazy/full
+  pipeline policy.
+
+### Ranked bottlenecks and optimization candidates
+
+Ranking is by expected impact on the measured gameplay profile and confidence
+from current evidence. Each candidate is one logical change with its own A/B.
+
+| Rank | Candidate | Evidence | Expected impact | Complexity / risk | Next validation |
+| ---: | --- | --- | --- | --- | --- |
+| 1 | **Per-draw/descriptor/command-recording cost inside `run_deferred`/`draw::bind`** | `prep_ms` 17.7-20.7 ms mean on 4.8k-12k draws/frame; `copies_ms` <0.4 ms so it is mostly command/descriptor/state work plus any faults | Largest potential base fps and tail win; target 10-25% of `prep_ms` after profiling | High: touches descriptor staging, state cache and D3D12 recording; must preserve views/barriers | Clean diag+Tracy drive or per-stage submit counters; inspect `steps of a list`, `draw: bind`, descriptor cache hit rates; then targeted fast path + unit/regression tests, visual check |
+| 2 | **Deferred-list translation scheduling and wait** | `thin_wait_ms` dominant 746/1,516 hitches, mean 28.6 ms, p95 72.7 ms; 8 translators on 16 threads plus title/GPU/FG threads | Potentially large tail/1% low win; base fps only if translation is on critical path | Medium-high: concurrency, ordering, carries; thread policy is hardware-dependent | First remove RAM pressure and record translation worker/timeline stats in diagnostics; then A/B `LARP_THIN_SPIN_US`, thread count, inline policy as existing knobs; code change only after attribution |
+| 3 | **Flight landing/release and per-submission fixed overhead** (`release_ranges` port, `mips::take`/`texevents::take` empty fast paths, TLS `CopyBatch`) | `release()` clones and scans declared ranges on every landing; global mutex lock per submission; per-submission allocation | Small-moderate CPU/allocator reduction, fewer priority inversions; likely low single-digit % of prep at best | Low: self-contained in `larp-gpu`; exact ordering/identity semantics required | Unit tests for range merge/identity/duplicate reports; `cargo test -p larp-gpu`; compare `prep_ms`/`pre_prep_ms` on locked route; keep only if measurable and no regressions |
+| 4 | **VRAM/streaming compaction and heap churn pacing** | `moved_mb` p50 3.8 GB, dropped 26.9k, 96 pressure events, over-target 550/900, `no_room` 6,904; `refused=0` | Could reduce `prep_ms` spikes and texture-event stalls if movement/faults land in hitches; base fps unchanged if GPU-bound | Medium-high: risk of `no_room`, pop-in, memory regression; needs 8 GB / RTX+RX evidence | Diagnostics capture correlating moved/dropped windows with hitch `dt`/`prep_ms`/`thin_wait_ms`; then one pacing knob test (not budget raise, not #4251 eviction) |
+| 5 | **System RAM pressure mitigation** | Free RAM 243-600 MB min, p50 998-1,548 MB; WS 6.3-7.6 GB on 16 GB; P0 hard-fault evidence | Likely reduces apparent `prep`/`thin_wait` tail without runtime risk | Low for harness/environment (close apps, Play Boost elevation); runtime pool/keep caps medium risk | Locked-route run with free RAM >2 GB before any runtime change; track pages-in/s and fault attribution |
+| 6 | **PSO bind / pipeline preparation latency** | `pso_wait_ms` rare but 116-129 ms mean when present; 13k pipelines, full shader prep | Improves specific hitches/loading, not steady fps | Medium: pipeline cache correctness and shader manifest must stay intact | Existing bind trace/diagnostics during a clean drive; only then examine lazy/full policy or pipeline cache dedupe |
+| 7 | **Launcher/backend startup and setup** | Launcher constructs child env/args and launches runtime; Play Boost stops 0 services when launcher is not elevated | Startup/UX only; not on measured per-frame path | Low impact for frame-time mission | Separate startup timing if requested; do not conflate with runtime gains |
+
+**Not proposed without new evidence:** raising VRAM/streaming budgets or pool
+size (`refused=0`), idle-texture eviction (#4251: device-hang risk and wrong
+bottleneck), adding hardware-specific coefficients/paths, changing presets/
+resolution/upscaler settings for a "win", or broad thread-count matrices on
+unlocked runs.
+
+### `thin_wait_ms` investigation (2026-12-23, after scatter)
+
+`thin_wait_ms` is `HITCH_THIN_WAIT`, recorded once per deferred submission in
+`Translation::finish` (`crates/larp-gpu/src/list/thin.rs`):
+`total_us = elapsed - send_us`. The clock starts at the batch's `close` when
+this thread may steal work, else at `finish`; `send_us` is the one early
+prefix flush, so sending is excluded. It is not a GPU fence, a driver call or
+a page-fault counter.
+
+| Part of the interval | Code | Separately counted |
+| --- | --- | --- |
+| Closing the batch, placing recordings, locking `READY`, waking workers | `close`, `place`, `promote_pending` | `closed_us`, tracing only |
+| Translating its lists itself | `finish`'s `run_inline` (`run_guarded`) | `inline_us`, tracing only |
+| Sleeping for its own list (5 ms timeouts) | `wait_for_change` | `sleep_us`/`waits`, tracing only |
+| Sleeping for another submission's list (2 ms timeouts) | `placed.waits` | same `sleep_us` |
+| Queue locks, settle/prefix scans, sealing, flush bookkeeping | remainder | `other_us`, tracing only |
+
+The sleep is a `Condvar::wait_timeout` on the recording's `moved` condition.
+It ends when a translator finishes a chunk, or when the recording's list is
+closed; workers are woken by `promote_pending`/`enqueue`, and a worker holding
+a list a submission waits for is priority-boosted. It is a CPU wait for
+translation progress, not for the GPU. It runs once per title submission and
+the hitch line sums it over the frame.
+
+Evidence from the current log (512 hitch lines across three sessions and
+builds; hitch frames only): `thin_wait/dt` is p50 19.5%, p95 76.8%, and the
+p50 `thin_wait` is 15.9 ms. Its mean share of the frame rises with draw volume:
+18% at <=4k draws, 20% at 4-8k, 27% at 8-12k, 41% above 12k. That pattern fits
+translation work or placement that scales with the number of lists, not a
+fixed lock delay, but the counter cannot tell work from waiting: the log has
+no breakdown because `LARP_THIN_TRACE_MS` was unset, and the 5 s scheduling
+debug line is not captured at the configured log level.
+
+To split it, `LARP_THIN_BREAKDOWN=1` (off by default; no clock is read when
+off) now times each submission on the calling thread and logs one INFO line
+every 5 s from the existing `scheduling_line`: per-frame `closed`, `inline`,
+`sleep_own`, `sleep_other` and remainder `other` milliseconds, inline list
+count, own/other wait counts, the longest submission and wait, and the
+p50/p95/p99 of submission totals and of single waits (log2 buckets in
+quarters, so a percentile is at most a quarter under the true value). For
+own-list waits it also counts how many were woken, how many timed out, how
+many slept while no worker owned the chunk, and the mean number of running
+translators, which separates a scheduling gap from translation throughput.
+
+Hypotheses the first breakdown run will separate, none decided yet:
+
+- **Work, not waiting:** most of the interval is `inline_ms` because the
+  submitting thread translates its own batch while workers are busy. The fix
+  would be scheduling/parallelism, not removing a wait.
+- **Own-list waits:** `sleep_own_ms` dominates and workers are not finishing
+  chunks promptly; check worker count, wake count and priority inheritance.
+- **Cross-submission waits:** `sleep_other_ms` dominates, i.e. lists shared
+  with an earlier submission serialize this one; check `placed.waits` order.
+- **Placement overhead:** `closed_ms`/`other_ms` dominate, pointing at the
+  `READY` lock and the per-submission queue scans in `place`/`promote_pending`.
+
+### Measurement and acceptance plan
+
+1. **Harness correctness first (done for `sendprep`).** The scorecard
+   `sendprep` aggregation is fixed and covered by a synthetic window-line
+   regression test; verify any future fields preserve existing JSON
+   compatibility.
+2. **Reproducible baseline.** Use one locked save/route/settings/display and
+   `scripts/pulse-run.ps1` for baseline and each candidate. Record exact build
+   ID, settings, route/duration, system and GPU monitors, and `LARP_LOG=info`
+   (plus a separate diagnostics/Tracy run with existing counters; never mix
+   diagnostics overhead with release fps comparisons). Capture raw frame
+   intervals if a profiling build allows it; otherwise report the scorecard's
+   windowed p50/p95/p99, estimated 1% low, hitches/min and component sums with
+   the known limitation.
+3. **Per-change acceptance.** One logical change per run. Keep a change only
+   if it improves the target metric (base fps mean/p50 or hitch/tail count)
+   without regressing the other, correctness tests pass, and visual checks
+   show no new artifacts/pop-in. Revert/flag-gate on neutral or negative
+   results. For graphics-risky memory changes, check online and offline
+   preparation, RTX and RX 6000+ with >=8 GB VRAM and fallbacks.
+4. **Attribution before larger rewrites.** Before optimizing draw recording
+   broadly, run one clean diagnostics drive to split `prep_ms` across
+   `run_deferred` step kinds, descriptor staging/resolution, shadow copies,
+   texture events, and blockers; split `thin_wait_ms` across worker
+   availability, inline translation and page-fault stalls.
+
+### Change log (2026-12-23 mission)
+
+- **Audit baseline recorded** (this section). No defaults, budgets, scheduling
+  or production runtime code changed in the audit itself.
+- **Scorecard `sendprep` aggregation fixed** (`scripts/pulse-scorecard.py`,
+  `scripts/tests/test_pulse_scorecard.py`): per-window `ms_gained_per_frame`
+  and `sent_early_per_frame` are now frame-weighted before averaging, so the
+  aggregate is a true per-frame average. Verified on the current log
+  (session 1 = 0.03 ms/frame, session 2 = 0.21 ms/frame) and with a synthetic
+  weighted-average regression test. This corrects measurement only; it does
+  not change runtime behavior.
+- **Flight-landing range merge optimization implemented** (`larp-gpu`
+  `host.rs`, candidate 3 / first runtime increment): ported upstream `28dfec1`
+  `release_ranges` so `release(flight)` borrows `flight.back` when there are
+  no closed groups, indexes repeated shadow groups once batches grow, and
+  deduplicates large range sets with a `FastSet` instead of repeated linear
+  `clone`/`find`/`contains` scans. Preserves first-seen destination/range
+  order, `Arc` pointer identity and duplicate race reporting. Added the
+  `release_ranges_preserves_order_identity_and_duplicate_reports` unit test
+  (passes). No behavior/default change; in-game A/B evidence for `prep_ms`/
+  `pre_prep_ms` is still pending a locked-route run, so keep/revert is not yet
+  decided by gameplay measurement.
+- **Empty-queue fast paths for per-submission drains implemented**
+  (`crates/larp-gpu/src/mips.rs`, `crates/larp-gpu/src/texevents.rs`, also
+  candidate 3): added `OPS_PENDING` / `QUEUE_PENDING` lock-free hints so
+  `mips::take()` and `texevents::take()` skip their global mutex when there is
+  nothing queued. Producers publish the hint under the same lock that mutates
+  the queue; drains clear it under that lock, so a racing producer can only
+  defer its ops to the next drain, never lose them. Added focused unit tests
+  (`empty_take_keeps_the_queue_hint_in_step_with_shows`,
+  `queue_pending_reports_each_drained_collection`). Full `larp-gpu` lib tests
+  pass; gameplay A/B for `prep_ms`/`pre_prep_ms` is still pending the
+  locked-route run, so keep/revert is not yet decided by gameplay measurement.
+- **Fed-snapshot slab wipe implemented** (`crates/larp-gpu/src/host.rs`,
+  `barriers.rs`, `pipeline/manifest.rs`; candidate 1 `prep_ms`/recording path):
+  ported upstream `025ee74` with the `32cab00` command-order step split. A
+  prelude batch with at least four zero-padded snapshots now clears each
+  touched slab span with one copy per 64 KiB, orders the payload copies behind
+  the wipe with one copy-to-copy buffer barrier (`copies_again`), and skips the
+  per-snapshot zero-tail `CopyBufferRegion` calls. Slots, bytes, barrier
+  brackets and source lifetime are unchanged. `LARP_SNAPSHOT_WIPE=0` restores
+  the old per-tail copies; the switch is runtime-only in the shader manifest.
+  Added unit tests pinning span extent (including not clearing older batch
+  slots), zero/payload command order, and unchanged final bytes; the WARP
+  replay test now runs both copy and wipe forms on direct and compute lists.
+  Full `larp-gpu` lib tests: 2,518 passed, 0 failed, 82 ignored. Upstream
+  measured 1.3-1.9 ms less recording per frame on an RTX 3090 downtown;
+  locked-route gameplay A/B on this machine is still pending, so keep/revert
+  is not yet decided by gameplay measurement.
+- **Local test build installed for gameplay A/B** (`f31b296bfc76-20261223133411`):
+  fat-LTO release build from the dirty working tree with the three changes
+  above, both core and launcher carrying the paired build ID. Installed
+  `pulse.exe` SHA-256
+  `5F56CAA24350C2CA4023071259D473923DA49DF5ACAE0F9EC8AFEEC35C5EC8F2`
+  and paired `pulse-launcher.exe` SHA-256
+  `0E96B1F9759448E35970B9E63A2C688FCC0F1787E88787A056A9B5EFBAF1AE6C`
+  (Desktop copy updated to match). The previous installed test build
+  `f31b296bfc76-20261223120804` is backed up in
+  `%LOCALAPPDATA%\PULSE-backup-f31b296bfc76-20261223133411`; saves, settings,
+  mods, runtimes and shader replacement were untouched. The pre-wipe gameplay
+  log and scorecard are preserved in
+  `C:\Users\Ali\pulse-perf\phase2-f31b296-20261223` as the comparison baseline.
+- **Post-wipe gameplay session scored** (`f31b296bfc76-20261223133411`,
+  log 14:01:42Z-14:07:15Z): 5.5 min including the 2.1 min full shader
+  preparation, then 39 frame reports over 3.5 min of play. Settings line and
+  loaded mod are identical to the pre-wipe session. Whole-session scorecard:
+  fps mean 35.9 / p50 26.4 / p10 23.5, window interval p50/p95/p99
+  35.2/48.1/59.0 ms, estimated 1% low 16.9, 67 hitches (19.3/min of play),
+  dominant `prep_ms` 31 / `thin_wait_ms` 26, `prep_ms` present mean 24.33
+  (p95 35.2), `thin_wait_ms` 34.64, WS p50 9252 MB, free RAM 318-593 MB,
+  card 5897/7054 MB, streaming pressure 0. The handoff's 41.1 fps mean for
+  the 58.8 min baseline aggregate is **not** a like-for-like comparison to
+  this 3.5 min launch and is not used.
+- **Matched control for the wipe** (`baseline-39reports.log` =
+  the first 39 post-Play frame reports of the pre-wipe session,
+  12:23:47Z-12:27:00Z, same 5 s cadence and settings; `postwipe-39reports.log`
+  = 14:04:02Z-14:07:15Z): fps mean 36.8 -> 35.9, p50 27.6 -> 26.4, interval
+  p50/p95/p99 34.3/44.8/56.6 -> 35.2/48.1/59.0 ms, hitches 45 -> 67,
+  `prep_ms` present mean 22.91 -> 24.33, `thin_wait_ms` 40.65 -> 34.64, WS
+  p50 8754 -> 9252 MB, free RAM 558-1410 -> 318-593 MB. The post-wipe run
+  was in heavier scenes: draws/frame p50 4571 -> 7648, mean 4041 -> 5836.
+  Reweighted to the post-wipe draw-band mix over shared bands
+  (<1000/4000-6000/6000-8000/8000-10000, n=33), per-report `prep` mean
+  11.27 -> 8.02 ms, fps mean 36.72 -> 38.19 and `ms/frame` mean
+  38.65 -> 30.68. Excluding the <1000-draw menu band (n=22 vs 21), fps
+  25.23 -> 26.11, `ms/frame` 49.81 -> 38.56 and `prep` 17.37 -> 12.29 ms.
+  Direction is consistent with
+  upstream `025ee74`/`32cab00`'s recording saving and no fps regression
+  appears in the matched bands, but the baseline control includes its own
+  first gameplay/streaming windows, the post-wipe sample is one 3.5 min run,
+  and scene beyond draw count is uncontrolled.
+- **Snapshot-wipe keep/revert:** keep in the development tree, opt-out
+  `LARP_SNAPSHOT_WIPE=0`; not a verified gameplay win. Do not revert on this
+  evidence (no attributable regression) and do not cite it as a win until a
+  locked-route repeated A/B exists. Raw evidence and comparison helpers:
+  `C:\Users\Ali\pulse-perf\phase2-f31b296-20261223\` (`postwipe-*`,
+  `baseline-*`, `compare_postwipe.py`, `compare_39reports.py`).
+- **Next runtime candidate: upstream `f1a1b73` fed-snapshot scatter
+  dispatch** (`f1f32ec` is its default-enabled follow-up; both are ported
+  below). The scored session still puts `prep_ms` at 31/67 dominant
+  hitches and 24.3 ms present mean, the largest single component after
+  `thin_wait_ms`, so the recording cost this removes is still worth testing.
+  See the fedscatter entry below for the port and its verification.
+- **Fed-snapshot scatter dispatch ported** (upstream `f1a1b73` plus `f1f32ec`;
+  `crates/larp-gpu/src/host/fedscatter.rs`, `host.rs`, `barriers.rs`,
+  `pipeline/manifest.rs`): with `LARP_SNAPSHOT_SCATTER` on (now the default,
+  `=0` restores per-snapshot copies) a batch of at least 8 dword-aligned
+  in-range snapshots writes a 16-byte entry per snapshot into the list's
+  scratch memory and fills its slots with one compute dispatch per contiguous
+  same-source/same-slab run (at most 8 runs), writing payload and zero tail in
+  one dword store instead of the per-snapshot copies plus the slab wipe.
+  `barriers::Capture::{Copy,Dispatch}` picks copy or compute
+  (`COMPUTE_SHADING` / `SHADER_RESOURCE` / `UNORDERED_ACCESS`) barriers; every
+  unaligned, too-large, <8-snapshot or >8-run batch, a failed shader compile
+  or a missing scratch allocation falls back to the copy/wipe path unchanged.
+  The shader is compiled in the `require_gameplay_device` prewarm; the env key
+  is runtime-only in the manifest (identity unchanged). No shader sources or
+  graphics settings changed. Verified: `larp-gpu` lib tests 2,520 passed,
+  0 failed, 82 ignored (adds the fedscatter entry/planning unit tests and the
+  extended WARP fed-prelude replay covering copy, wipe and dispatch on direct
+  and compute lists); the replay passes with the default on and with
+  `LARP_SNAPSHOT_SCATTER=0`. Gameplay A/B and visual checks are still pending,
+  so this is a candidate, not a verified win.
+- **Fed-snapshot scatter test build installed** (`f31b296bfc76-20261223171455`):
+  fat-LTO release build (`RUSTFLAGS=-C target-cpu=x86-64-v3`, same profile as
+  the published build) from the working tree with the fedscatter port and the
+  same paired core/launcher build ID. `pulse.exe shader-key` exits 0 with
+  `key manifest 4ec4aec68980c465` (unchanged). Installed `pulse.exe` SHA-256
+  `677303225001C4E6DB9B0C79A1E06C6A720F6E7DD3AD2B854A1835EF799D9316`;
+  `pulse-launcher.exe` and its Desktop copy SHA-256
+  `320B48F60E17D3D9DA58BBF6C172ADE3E32706D6AEB398DBC54A9FBA88A13C31`.
+  The previous `f31b296bfc76-20261223133411` core/launcher/Desktop copy is
+  backed up in `%LOCALAPPDATA%\PULSE-backup-f31b296bfc76-20261223171455\`;
+  saves, settings, mods, runtimes and shader replacement were untouched.
+  Scatter is on by default in this build; `LARP_SNAPSHOT_SCATTER=0` restores
+  the copy path.
+- **Scatter gameplay session scored** (build `f31b296bfc76-20261223171455`,
+  log 17:27:52Z-17:32:43Z; direct Play, no separate Prepare Shaders step).
+  Whole session 4.8 min / 51 frame reports: fps mean 39.0, p50 30.5,
+  p10 25.7; window interval p50/p95/p99 31.3/43.0/46.7 ms; estimated 1% low
+  21.4; 30 hitches (6.2/min); dominant `thin_wait_ms` 17 / `prep_ms` 8;
+  WS p50 9381 MB; free RAM 307-521 MB; card 5737/7060 MB; streaming
+  pressure 0. `fed snapshots: one dispatch a batch` at 17:28:17Z confirms
+  the scatter shader was made.
+- **Scatter gameplay-only comparison**: the player was in gameplay from
+  17:29:46Z-17:32:35Z (34 frame reports / 2.8 min); the control is the
+  pre-scatter wipe build's gameplay-only window 14:05:03Z-14:07:15Z
+  (27 reports / 2.2 min) with identical settings and mod. fps mean
+  25.5 -> 29.2, p50 25.4 -> 29.0; window interval p50/p95/p99
+  37.9/53.4/65.1 -> 34.0/45.7/52.0 ms; estimated 1% low 15.4 -> 19.2;
+  hitches 56 (25.5/min) -> 23 (8.2/min) with dt p50 74.2 -> 69.6 and p99
+  145.1 -> 141.5 ms; `prep_ms` present mean 20.54 -> 16.0 (p95 28.4 -> 25.1),
+  `thin_wait_ms` 27.25 -> 21.53; WS p50 9732 -> 9554 MB, free RAM
+  318-434 -> 307-362 MB. The scatter run was in lighter scenes: draws/frame
+  p50 8276 -> 7134, mean 8427 -> 6848. Reweighted to the scatter run's
+  draws/frame band mix over shared bands (n=31): fps 26.34 -> 28.42,
+  `ms/frame` 38.32 -> 35.47, per-report `prep` 12.05 -> 9.56 ms. Per band:
+  6000-8000 (9 vs 21 reports) 25.6 -> 28.3 fps and 12.4 -> 9.8 ms prep;
+  8000-10000 (11 vs 4) 26.2 -> 24.9 fps but 12.4 -> 10.6 ms prep; the other
+  bands have at most 6 scatter reports. Against the first pre-wipe gameplay
+  window (26 reports) the band match is 25.57 -> 29.18 fps and
+  16.58 -> 9.33 ms prep.
+- **Scatter keep decision:** keep, default on (`LARP_SNAPSHOT_SCATTER=0`
+  opts out). This is the first change in the phase with a consistent
+  gameplay-only improvement in fps, per-frame preparing time and hitch
+  rate, both raw and draws-band-adjusted; the observed 2.5-3.5 ms less
+  preparing is larger than upstream's ~1 ms. Limits: one 2-3 min session
+  per build, not a locked route/time-of-day, no repeated alternation, and
+  no captured-frame visual regression check. Treat as measured candidate
+  evidence, not a locked-route verified win; no commit or release on it.
+  Raw evidence: `scatter-session.log`, `scatter-play.log`,
+  `wipe-only-play.log`, `prewipe-play.log`, `*-scorecard.json` and
+  `compare_scatter.py` in `C:\Users\Ali\pulse-perf\phase2-f31b296-20261223\`.
+- **`thin_wait_ms` breakdown instrumentation added** (`crates/larp-gpu/src/list/thin.rs`,
+  `pipeline/manifest.rs`; see the investigation subsection above):
+  `LARP_THIN_BREAKDOWN=1` splits each deferred submission's time on the
+  calling thread into placement/close, inline translation, waits for its own
+  list and waits for another submission's list, with counts, maximum and
+  p50/p95/p99, logged every 5 s. Off by default, no clock read when off, and
+  runtime-only in the shader manifest (identity unchanged). Added unit tests
+  for bucket bounds, percentile selection and sample aggregation. Full
+  `larp-gpu` lib suite: 2,523 passed, 0 failed, 82 ignored. No scheduling
+  behavior changed; the next step is one gameplay session with the switch on
+  to attribute the wait before any scheduling change.
+- **Breakdown build installed for the attribution run**
+  (`f31b296bfc76-20261223182556`, includes the scatter work unchanged):
+  installed `pulse.exe` SHA-256
+  `7EA51D32CF5BFC89A54011E8FAA08D47F6EBCED41D5608D2D66E2F6F003C5471`
+  and paired `pulse-launcher.exe` SHA-256
+  `59FAEA5FAABF387252DEAB80CD16D880558C3BF542BBC3BFE25E0FCDDA2874E2`
+  (Desktop copy updated). The previous scatter build is backed up in
+  `%LOCALAPPDATA%\PULSE-backup-f31b296bfc76-20261223182556`; saves, settings,
+  mods, runtimes and shader replacement untouched.
+- **`thin_wait_ms` attributed** (breakdown run on `f31b296bfc76-20261223182556`,
+  4.3 min, 46 five-second windows, `LARP_DEFER_LISTS=auto`, no Play Boost):
+  20 windows had any waiting; over them 85.3% of the time inside `finish` was
+  sleeping for its own list, 12.2% inline translation, 1.5% placement/close,
+  1.0% other, and 0% waiting on another submission. One submitting thread,
+  8 submissions/frame. Waits are millisecond-scale (mean ~1.8 ms,
+  per-submission sleep p50 3.1-3.6 ms, p99 12-33 ms, max 236 ms), ~1.2 per
+  frame in busy windows. So the dominant cost is genuine waiting for
+  translators on the title's own recordings, not placement overhead, spin, or
+  cross-submission serialization. Session scorecard: fps mean 36.4, p50 26.1,
+  hitches 13.1/min, `thin_wait_ms` present mean 31.85, free RAM p50 697 MB.
+  Because it ran `auto` deferral without Play Boost, it is an attribution run,
+  not a production-default benchmark.
+
 ## Test machine and data source
 
 | | |

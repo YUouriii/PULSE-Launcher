@@ -710,6 +710,7 @@ impl Operations {
             self.loaded.push_back((self.queued, handle, hosted.clone()));
         }
         self.ops.push(Op::Shows { handle, hosted });
+        OPS_PENDING.store(true, Release);
     }
 }
 
@@ -718,6 +719,9 @@ static OPS: Mutex<Operations> = Mutex::new(Operations {
     loaded: VecDeque::new(),
     queued: 0,
 });
+/// Lock-free hint that [`OPS`] may hold operations. Cleared under the lock
+/// by [`take`]; producers publish it under the same lock.
+static OPS_PENDING: AtomicBool = AtomicBool::new(false);
 
 // Host::submit serializes take through either direct execution or
 // PreludeSends::finish. These are cumulative loaded exchange counts, not
@@ -727,13 +731,22 @@ static SENT: AtomicU64 = AtomicU64::new(0);
 static APPLIED: AtomicU64 = AtomicU64::new(0);
 
 fn queue(ops: impl IntoIterator<Item = Op>) {
-    OPS.lock().unwrap_or_else(|e| e.into_inner()).ops.extend(ops);
+    let mut q = OPS.lock().unwrap_or_else(|e| e.into_inner());
+    let before = q.ops.len();
+    q.ops.extend(ops);
+    if q.ops.len() != before {
+        OPS_PENDING.store(true, Release);
+    }
 }
 
 /// What waits for the submission about to start, in order.
 pub(crate) fn take() -> Vec<Op> {
+    if !OPS_PENDING.load(Acquire) {
+        return Vec::new();
+    }
     let mut q = OPS.lock().unwrap_or_else(|e| e.into_inner());
     TAKEN.store(q.queued, Relaxed);
+    OPS_PENDING.store(false, Release);
     std::mem::take(&mut q.ops)
 }
 
@@ -4768,6 +4781,16 @@ mod loaded_tests {
         let (handle, _) = with_mips(|m| insert_loaded(m, r, None, Some(op)));
         assert_eq!(take().len(), 2);
         (handle, hosted)
+    }
+
+    #[test]
+    fn empty_take_keeps_the_queue_hint_in_step_with_shows() {
+        let _serial = SERIAL.lock().unwrap();
+        let _ = take();
+        assert!(take().is_empty());
+        OPS.lock().unwrap().show(0x1234, Hosted::for_compaction_test(0), false);
+        assert_eq!(take().len(), 1);
+        assert!(take().is_empty());
     }
 
     #[test]

@@ -2157,6 +2157,10 @@ impl Queue {
         self.bytes_epoch = self.bytes_epoch.wrapping_add(1);
     }
 
+    fn has_pending(&self) -> bool {
+        !self.uploads.is_empty() || !self.mirrors.is_empty() || !self.unbind.is_empty() || !self.changed_mips.is_empty()
+    }
+
     // Under the registry lock, give both readers the same order, including
     // uploads the worker must wait for without reading.
     fn enqueue(&mut self, late: Arc<Late>, frame: u64, shards: &[Arc<Shard>]) {
@@ -2198,6 +2202,10 @@ impl Queue {
 }
 
 static QUEUE: Mutex<Option<Queue>> = Mutex::new(None);
+/// Lock-free hint that [`QUEUE`] may hold drained events. Cleared by
+/// [`take`] under the lock; [`with_queue`] sets it under the lock whenever
+/// pending work remains.
+static QUEUE_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Spare arenas kept at most ([`Queue::spares`]): each holds 32 MiB of a
 /// heap of upload memory.
@@ -2388,7 +2396,12 @@ fn make_ahead() {
 
 fn with_queue<R>(f: impl FnOnce(&mut Queue) -> R) -> R {
     let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
-    f(g.get_or_insert_with(Queue::default))
+    let q = g.get_or_insert_with(Queue::default);
+    let r = f(q);
+    if q.has_pending() {
+        QUEUE_PENDING.store(true, std::sync::atomic::Ordering::Release);
+    }
+    r
 }
 
 /// One event at a time: its registry decision, host texture and upload.
@@ -5409,26 +5422,37 @@ pub(crate) fn take() -> Option<Drained> {
     if filled_on() {
         filled_watch();
     }
+    if !QUEUE_PENDING.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
     let (pending, mut mirrors, unbind, changed_mips) = loop {
-        let taken = with_queue(|q| {
-            let unread: Vec<_> = q.uploads.iter()
-                .filter(|p| p.late.state().pending())
-                .map(|p| p.late.clone())
-                .collect();
-            if !unread.is_empty() {
-                return Err(unread);
+        let taken = {
+            let mut g = QUEUE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(q) = g.as_mut() {
+                let unread: Vec<_> = q.uploads.iter()
+                    .filter(|p| p.late.state().pending())
+                    .map(|p| p.late.clone())
+                    .collect();
+                if !unread.is_empty() {
+                    Err(unread)
+                } else if !q.has_pending() {
+                    QUEUE_PENDING.store(false, std::sync::atomic::Ordering::Release);
+                    Ok(None)
+                } else {
+                    q.clear_bytes();
+                    QUEUE_PENDING.store(false, std::sync::atomic::Ordering::Release);
+                    Ok(Some((
+                        std::mem::take(&mut q.uploads),
+                        std::mem::take(&mut q.mirrors),
+                        std::mem::take(&mut q.unbind),
+                        std::mem::take(&mut q.changed_mips),
+                    )))
+                }
+            } else {
+                QUEUE_PENDING.store(false, std::sync::atomic::Ordering::Release);
+                Ok(None)
             }
-            if q.uploads.is_empty() && q.mirrors.is_empty() && q.unbind.is_empty() && q.changed_mips.is_empty() {
-                return Ok(None);
-            }
-            q.clear_bytes();
-            Ok(Some((
-                std::mem::take(&mut q.uploads),
-                std::mem::take(&mut q.mirrors),
-                std::mem::take(&mut q.unbind),
-                std::mem::take(&mut q.changed_mips),
-            )))
-        });
+        };
         match taken {
             Ok(taken) => break taken?,
             Err(unread) => {
@@ -7315,6 +7339,23 @@ mod registry_tests {
         let late = queued_texture(&Hosted::for_compaction_test(0), address, 0, ReadBy::Either);
         with_queue(|q| q.enqueue(late.clone(), 0, &[]));
         late
+    }
+
+    #[test]
+    fn queue_pending_reports_each_drained_collection() {
+        let mut queue = Queue::default();
+        assert!(!queue.has_pending());
+        queue.mirrors.push(1);
+        assert!(queue.has_pending());
+        queue.mirrors.clear();
+        queue.changed_mips.push(1);
+        assert!(queue.has_pending());
+        queue.changed_mips.clear();
+        queue.unbind.push((1, Hosted::for_compaction_test(0)));
+        assert!(queue.has_pending());
+        queue.unbind.clear();
+        queue.enqueue(queued_texture(&Hosted::for_compaction_test(0), 1, 0, ReadBy::Either), 0, &[]);
+        assert!(queue.has_pending());
     }
 
     #[test]

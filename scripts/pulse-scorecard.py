@@ -311,11 +311,16 @@ def parse(paths: list[Path], split_gap: float) -> list[Session]:
                 match = SENDPREP.search(line)
                 if match:
                     current.sendprep["samples"] += 1
-                    current.sendprep["frames"] += int(match.group(1))
+                    frames = int(match.group(1))
+                    current.sendprep["frames"] += frames
                     current.sendprep["calls"] += int(match.group(2))
                     current.sendprep["busy_calls"] += int(match.group(5))
-                    current.sendprep["sent_early"] += float(match.group(7))
-                    current.sendprep["gained_ms"] += float(match.group(8))
+                    # These two fields are per-frame averages over the window;
+                    # weight them by the window's frame count so the session
+                    # value stays a per-frame average instead of dividing a
+                    # sum of averages by total frames.
+                    current.sendprep["sent_early"] += float(match.group(7)) * frames
+                    current.sendprep["gained_ms"] += float(match.group(8)) * frames
                     continue
                 if "card memory summary" in line:
                     fields = dict(PAIRS.findall(line))

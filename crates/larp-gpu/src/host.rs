@@ -28,6 +28,7 @@ mod cardwait;
 mod hitch_detail;
 mod sweepfree;
 mod vblanks;
+mod fedscatter;
 pub(crate) mod sendprep;
 
 /// Resource states without the console's own bits (compression hints from
@@ -3894,6 +3895,7 @@ pub fn require_gameplay_device() -> Result<(), &'static str> {
         if heap_scatter_on() {
             let _ = HEAP_SCATTER.get_or_init(|| HeapScatter::init(host));
         }
+        fedscatter::prewarm(host);
     });
     Ok(())
 }
@@ -6673,6 +6675,8 @@ struct FedSnapshots {
     zeros: Option<&'static ID3D12Resource>,
     // One reference per destination, acquired only at submission.
     destinations: Vec<ID3D12Resource>,
+    // The copies as a dispatch reads them, made only at submission.
+    table: Option<fedscatter::Table>,
 }
 
 #[derive(Clone, Copy)]
@@ -6685,27 +6689,106 @@ struct FedSnapshot {
     pad_len: u32,
 }
 
+/// `LARP_SNAPSHOT_WIPE=0` pads each fed snapshot on its own, as before.
+fn snapshot_wipe_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !std::env::var("LARP_SNAPSHOT_WIPE").is_ok_and(|v| v.trim() == "0"))
+}
+
+/// Fewer padded snapshots than this in a batch keep their own zero copies:
+/// a wipe costs at least one copy and a barrier.
+const SNAPSHOT_WIPE_LEAST: usize = 4;
+
+/// The byte range of each slab that `copies` fill, tails included. Slots are
+/// handed out in order, so it holds this batch's slots and nothing older.
+fn snapshot_spans(copies: &[FedSnapshot]) -> smallvec::SmallVec<[(u32, u64, u64); 4]> {
+    let mut spans = smallvec::SmallVec::<[(u32, u64, u64); 4]>::new();
+    for copy in copies {
+        let from = u64::from(copy.dst_offset);
+        let to = from + u64::from(copy.copy_len) + u64::from(copy.pad_len);
+        match spans.iter_mut().rev().find(|s| s.0 == copy.slab_idx) {
+            Some(span) => {
+                span.1 = span.1.min(from);
+                span.2 = span.2.max(to);
+            }
+            None => spans.push((copy.slab_idx, from, to)),
+        }
+    }
+    spans
+}
+
+/// Whether zeroing the slabs' spans once pays for `copies`. Nearly every
+/// snapshot has a zero tail, thousands a frame: it saves one more copy a tail.
+fn wipes(copies: &[FedSnapshot]) -> bool {
+    copies.iter().filter(|c| c.pad_len != 0).nth(SNAPSHOT_WIPE_LEAST - 1).is_some()
+}
+
+/// A command of a batch filled by copies.
+enum SnapshotStep<'a> {
+    Zero { slab: u32, at: u64, len: u64 },
+    /// What follows writes over the zeros of these spans.
+    Order(&'a [(u32, u64, u64)]),
+    Payload(&'a FedSnapshot),
+}
+
+/// The commands that fill the slots of `copies`, in order. The bytes the slots
+/// end up with are the same with `wipe` and without.
+fn capture_steps(copies: &[FedSnapshot], wipe: bool, mut record: impl FnMut(SnapshotStep)) {
+    if wipe {
+        let spans = snapshot_spans(copies);
+        for &(slab, from, to) in &spans {
+            let mut at = from;
+            while at < to {
+                let len = (to - at).min(ZEROS_COPY_LEN);
+                record(SnapshotStep::Zero { slab, at, len });
+                at += len;
+            }
+        }
+        record(SnapshotStep::Order(&spans));
+    }
+    for copy in copies {
+        if copy.copy_len != 0 {
+            record(SnapshotStep::Payload(copy));
+        }
+        if copy.pad_len != 0 && !wipe {
+            let at = u64::from(copy.dst_offset) + u64::from(copy.copy_len);
+            record(SnapshotStep::Zero { slab: copy.slab_idx, at, len: u64::from(copy.pad_len) });
+        }
+    }
+}
+
 impl FedSnapshots {
     fn record(&self, list: &ID3D12GraphicsCommandList7) {
-        crate::barriers::fed_snapshots(list, self.sources.iter().map(|s| &s.buffer), &self.destinations, || {
-            for copy in &self.copies {
-                let dst = &self.destinations[copy.slab_idx as usize];
-                let at = u64::from(copy.dst_offset);
-                let len = u64::from(copy.copy_len);
-                // SAFETY: prelude_card_snapshot checked both ranges and the
-                // static zero source. Slots are disjoint. The list retains
-                // both slabs and source shadows until the flight lands.
-                unsafe {
-                    if len != 0 {
-                        let src = &self.sources[copy.src_idx as usize].buffer;
-                        list.CopyBufferRegion(dst, at, src, copy.src_offset, len);
-                    }
-                    if copy.pad_len != 0 {
-                        let zeros = self.zeros.expect("validated zero source");
-                        list.CopyBufferRegion(dst, at + len, zeros, 0, u64::from(copy.pad_len));
-                    }
+        use crate::barriers::Capture;
+        let sources = self.sources.iter().map(|s| &s.buffer);
+        if let Some(table) = &self.table {
+            crate::barriers::fed_snapshots(list, Capture::Dispatch, sources, &self.destinations, || table.record(list, self));
+            return;
+        }
+        // Nearly every snapshot has a zero tail, thousands a frame. Zero each
+        // slab's span once and order the payloads behind it, instead of one
+        // more copy a tail. The bytes the slots end up with are the same.
+        crate::barriers::fed_snapshots(list, Capture::Copy, sources, &self.destinations, || {
+            let zeros = || self.zeros.expect("validated zero source");
+            capture_steps(&self.copies, snapshot_wipe_on() && wipes(&self.copies), |step| match step {
+                // SAFETY: the bytes lie in slots of this batch, and the
+                // static zero source holds `ZEROS_COPY_LEN` bytes, the most
+                // a step or a checked tail has. The list retains the slabs.
+                SnapshotStep::Zero { slab, at, len } => unsafe {
+                    list.CopyBufferRegion(&self.destinations[slab as usize], at, zeros(), 0, len);
+                },
+                SnapshotStep::Order(spans) => {
+                    crate::barriers::copies_again(list, spans.iter().map(|s| &self.destinations[s.0 as usize]));
                 }
-            }
+                // SAFETY: prelude_card_snapshot checked both ranges. Slots
+                // are disjoint. The list retains both slabs and source
+                // shadows until the flight lands.
+                SnapshotStep::Payload(copy) => unsafe {
+                    let src = &self.sources[copy.src_idx as usize].buffer;
+                    let dst = &self.destinations[copy.slab_idx as usize];
+                    list.CopyBufferRegion(dst, u64::from(copy.dst_offset), src, copy.src_offset, u64::from(copy.copy_len));
+                },
+            });
         });
     }
 }
@@ -6755,6 +6838,9 @@ impl Recording {
     }
 }
 
+/// Bytes in [`zeros_copy_source`].
+const ZEROS_COPY_LEN: u64 = 0x1_0000;
+
 /// A shared 64 KiB zero-filled upload buffer used by `HostList::card_srv_padded`
 /// to zero-pad truncated promoted constant-offset root SRVs without touching
 /// `shadow.rs`.
@@ -6762,7 +6848,7 @@ fn zeros_copy_source(host: &Host) -> Option<&'static ID3D12Resource> {
     static ZEROS: OnceLock<Option<ID3D12Resource>> = OnceLock::new();
     ZEROS
         .get_or_init(|| {
-            const LEN: u64 = 0x1_0000;
+            const LEN: u64 = ZEROS_COPY_LEN;
             let (buffer, data) = host.upload_buffer(Pool::Bind, LEN)?;
             name(&buffer, || "promoted root SRV zero-pad source".into());
             // SAFETY: upload buffer mapped for `LEN` bytes, zero-initialized once.
@@ -10076,6 +10162,36 @@ fn relay_borrows_one_writer_and_merges_distinct_flights_in_order() {
     assert_eq!(first[0].1, [(2, 4), (0, 2)]);
 }
 
+#[test]
+fn release_ranges_preserves_order_identity_and_duplicate_reports() {
+    use std::sync::Arc;
+
+    // Equal values in distinct allocations are different destinations.
+    let copies: Vec<_> = (0..96).map(|_| Arc::new(0u8)).collect();
+    let first: Vec<_> = copies[..64].iter().map(|s| (s.clone(), vec![(0, 1)])).collect();
+    let borrowed = release_ranges(&first, std::iter::empty(), |_| unreachable!());
+    assert!(std::ptr::eq(&*borrowed, first.as_slice()));
+
+    let ranges: Vec<_> = (0..256).map(|n| (n, n + 1)).collect();
+    let more = copies.iter().map(|s| (s, &ranges[..1])).chain([
+        (&copies[0], ranges.as_slice()),
+        (&copies[0], &ranges[100..102]),
+        (&copies[79], &ranges[..2]),
+    ]);
+    let mut duplicates = Vec::new();
+    let merged = release_ranges(&first, more, |range| duplicates.push(range));
+    assert_eq!(merged.len(), copies.len());
+    for ((s, _), expected) in merged.iter().zip(&copies) {
+        assert!(Arc::ptr_eq(s, expected));
+    }
+    assert_eq!(merged[0].1, ranges);
+    assert_eq!(merged[79].1, ranges[..2]);
+    assert_eq!(first[0].1, [(0, 1)]);
+    let mut expected = vec![(0, 1); first.len() + 1];
+    expected.extend([(100, 101), (101, 102), (0, 1)]);
+    assert_eq!(duplicates, expected);
+}
+
 
 /// Per host copy, ranges (address, end) a submission's card copies wrote
 /// from another host copy ([`refresh_late`]), and that copy: kept closed
@@ -10091,6 +10207,65 @@ fn closed_in_line(closed: &[Closed]) -> impl Iterator<Item = (usize, usize, usiz
     closed
         .iter()
         .flat_map(|(_, ranges, from)| ranges.iter().map(move |&(a, b)| (std::sync::Arc::as_ptr(from) as usize, a, b)))
+}
+
+type ReleaseGroup<T> = (std::sync::Arc<T>, Vec<(usize, usize)>);
+
+/// Both inputs group exact ranges by destination. Keep the first-seen
+/// order of destinations and ranges, including when using the indexes.
+fn release_ranges<'a, T: 'a>(
+    first: &'a [ReleaseGroup<T>],
+    mut more: impl Iterator<Item = (&'a std::sync::Arc<T>, &'a [(usize, usize)])>,
+    mut duplicate: impl FnMut((usize, usize)),
+) -> std::borrow::Cow<'a, [ReleaseGroup<T>]> {
+    let Some(next) = more.next() else {
+        return std::borrow::Cow::Borrowed(first);
+    };
+    let mut all = first.to_vec();
+    let mut by_shadow = FastMap::default();
+    let mut large: FastMap<usize, FastSet<(usize, usize)>> = FastMap::default();
+    for (step, (shadow, ranges)) in std::iter::once(next).chain(more).enumerate() {
+        // A single extra lookup rarely pays for indexing the whole batch.
+        if step >= 32 && all.len() >= 64 && by_shadow.is_empty() {
+            by_shadow.reserve(all.len());
+            for (i, (s, _)) in all.iter().enumerate() {
+                by_shadow.insert(std::sync::Arc::as_ptr(s), i);
+            }
+        }
+        let key = std::sync::Arc::as_ptr(shadow);
+        let index = if by_shadow.is_empty() {
+            all.iter().position(|(s, _)| std::sync::Arc::ptr_eq(s, shadow))
+        } else {
+            by_shadow.get(&key).copied()
+        };
+        let Some(index) = index else {
+            if !by_shadow.is_empty() {
+                by_shadow.insert(key, all.len());
+            }
+            all.push((shadow.clone(), ranges.to_vec()));
+            continue;
+        };
+        let list = &mut all[index].1;
+        // Many short groups can build up the same scan cost as one long
+        // group. Once indexed, even a single insertion must update the set.
+        let mut seen = if list.len() + ranges.len() >= 128 && (ranges.len() >= 32 || step >= 32) {
+            Some(large.entry(index).or_insert_with(|| list.iter().copied().collect()))
+        } else {
+            large.get_mut(&index)
+        };
+        for &range in ranges {
+            let fresh = match &mut seen {
+                Some(set) => set.insert(range),
+                None => !list.contains(&range),
+            };
+            if fresh {
+                list.push(range);
+            } else {
+                duplicate(range);
+            }
+        }
+    }
+    std::borrow::Cow::Owned(all)
 }
 
 /// A landed flight's declared ranges released: each declared range of a
@@ -10119,23 +10294,12 @@ fn closed_in_line(closed: &[Closed]) -> impl Iterator<Item = (usize, usize, usiz
 /// still in the air declared it is said (`crate::shadow::RACE` 0), and
 /// ranges that were released twice are counted (1) either way.
 fn release(flight: &Flight) {
-    let mut all: Vec<Declared> = flight.back.clone();
-    for (shadow, ranges, _) in &flight.closed {
-        match all.iter_mut().find(|(s, _)| std::sync::Arc::ptr_eq(s, shadow)) {
-            Some((_, list)) => {
-                for range in ranges {
-                    if list.contains(range) {
-                        let number = flight.number;
-                        crate::shadow::race(1, || format!("flight {number}: {range:x?} both written and closed, or closed twice"));
-                    } else {
-                        list.push(*range);
-                    }
-                }
-            }
-            None => all.push((shadow.clone(), ranges.clone())),
-        }
-    }
-    for (shadow, ranges) in &all {
+    let closed = flight.closed.iter().map(|(shadow, ranges, _)| (shadow, ranges.as_slice()));
+    let all = release_ranges(&flight.back, closed, |range| {
+        let number = flight.number;
+        crate::shadow::race(1, || format!("flight {number}: {range:x?} both written and closed, or closed twice"));
+    });
+    for (shadow, ranges) in all.iter() {
         shadow.copy_back_done(ranges);
     }
     #[cfg(feature = "diagnostics")]
@@ -19256,7 +19420,7 @@ impl HostList {
         if !self.has_dirty(DIRTY_CARD_FILLS) {
             return None;
         }
-        let (batch, slots) = self.record.session().prelude_constants(|c| {
+        let (mut batch, slots) = self.record.session().prelude_constants(|c| {
             if c.pending.copies.is_empty() {
                 return None;
             }
@@ -19269,6 +19433,7 @@ impl HostList {
         for source in &batch.sources {
             self.hold_copy(source);
         }
+        batch.table = fedscatter::table(self, &batch.copies);
         for (shadow, address, len, _) in slots.into_keys() {
             if len != 0 {
                 let from = address as usize;
@@ -26882,6 +27047,8 @@ mod fed_prelude_tests {
                 .args(["--exact", "host::fed_prelude_tests::warp_fed_prelude", "--nocapture"])
                 .env(CHILD, "1")
                 .env("LARP_ASYNC_COMPUTE", "1")
+                .env_remove("LARP_SNAPSHOT_SCATTER")
+                .env_remove("LARP_SNAPSHOT_WIPE")
                 .env_remove("LARP_ONE_QUEUE")
                 .status()
                 .unwrap();
@@ -26901,8 +27068,20 @@ mod fed_prelude_tests {
         check_epochs(host, &shadow);
         check_barrier_scaling(host, &shadow);
         check_queue_order(host, &shadow);
-        check_replay(host, &shadow, false);
-        check_replay(host, &shadow, true);
+        // Offset in the source, bytes read there and bytes in the slot. The
+        // odd bytes keep the first two off the dispatch.
+        let copied = vec![(3, 13, 256), (65, 17, 256)];
+        let mut wiped = copied.clone();
+        wiped.extend((0..SNAPSHOT_WIPE_LEAST as u64).map(|i| (97 + i, 9, 256)));
+        // A slot of more than one round of the shader's threads, a full one
+        // and one of zeros only.
+        let mut dispatched = vec![(20, 12, 256), (68, 300, 512), (4, 256, 256), (0, 0, 256)];
+        dispatched.extend((0..fedscatter::LEAST as u64).map(|i| (96 + 4 * i, 8, 256)));
+        for (slots, dispatch) in [(copied, false), (wiped, false), (dispatched, true)] {
+            for compute in [false, true] {
+                check_replay(host, &shadow, compute, &slots, dispatch);
+            }
+        }
 
         // Last because this installs the process-wide fed heap.
         let list = host.new_list().unwrap();
@@ -26963,6 +27142,59 @@ mod fed_prelude_tests {
         assert!(list.take_fed_snapshots(&mut noted).is_none() && noted.snapshots.is_empty());
         list.close();
         list.release();
+    }
+
+    #[test]
+    fn a_wipe_covers_each_slabs_new_slots_and_no_older_ones() {
+        let slot = |slab_idx, dst_offset, copy_len, pad_len| FedSnapshot {
+            src_offset: 0, slab_idx, dst_offset, src_idx: 0, copy_len, pad_len,
+        };
+        // Slots before 512 of the first slab belong to an earlier batch.
+        let copies = [slot(0, 512, 13, 243), slot(0, 768, 256, 0), slot(1, 0, 0, 512), slot(1, 512, 300, 212)];
+        assert_eq!(snapshot_spans(&copies).as_slice(), [(0, 512, 1024), (1, 0, 1024)]);
+        assert!(snapshot_spans(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_wipe_goes_ahead_of_every_payload_and_leaves_the_same_bytes() {
+        let slot = |slab_idx, dst_offset, copy_len, pad_len| FedSnapshot {
+            src_offset: 0, slab_idx, dst_offset, src_idx: 0, copy_len, pad_len,
+        };
+        // Over 64 KiB of the first slab, then on into the next one.
+        let copies = [
+            slot(0, 512, 13, 243), slot(0, 768, 300, 0x1_0000 - 300), slot(0, 0x1_0300, 256, 0),
+            slot(1, 0, 0, 512), slot(1, 512, 300, 212),
+        ];
+        assert!(!wipes(&copies[..4]));
+        assert!(wipes(&copies));
+        // What a slab holds: never written (1), zero or payload (2).
+        let run = |wipe| {
+            let mut slabs = [vec![1u8; 0x2_0000], vec![1u8; 0x2_0000]];
+            let (mut zeros, mut ordered, mut payloads) = (0, Vec::new(), 0);
+            capture_steps(&copies, wipe, |step| match step {
+                SnapshotStep::Zero { slab, at, len } => {
+                    assert!(ordered.is_empty() && (1..=ZEROS_COPY_LEN).contains(&len));
+                    zeros += 1;
+                    slabs[slab as usize][at as usize..(at + len) as usize].fill(0);
+                }
+                SnapshotStep::Order(spans) => {
+                    assert_eq!(payloads, 0);
+                    ordered.extend(spans.iter().map(|s| s.0));
+                }
+                SnapshotStep::Payload(copy) => {
+                    payloads += 1;
+                    slabs[copy.slab_idx as usize][copy.dst_offset as usize..][..copy.copy_len as usize].fill(2);
+                }
+            });
+            (slabs, zeros, ordered, payloads)
+        };
+        let (wiped, zeros, ordered, payloads) = run(true);
+        // Two chunks of the first slab, one of the second, both ordered.
+        assert_eq!((zeros, ordered.as_slice(), payloads), (3, &[0, 1][..], 4));
+        let (padded, zeros, ordered, payloads) = run(false);
+        assert_eq!((zeros, ordered.len(), payloads), (4, 0, 4));
+        assert!(wiped == padded);
+        assert!(wiped[0][..512].iter().all(|&b| b == 1), "an older batch's slots");
     }
 
     fn check_epochs(host: &Host, shadow: &Arc<crate::shadow::Shadow>) {
@@ -27050,33 +27282,47 @@ mod fed_prelude_tests {
         }
     }
 
-    fn check_replay(host: &Host, shadow: &Arc<crate::shadow::Shadow>, compute: bool) {
-        let (upload, data) = host.upload_buffer(Pool::Bind, 512).unwrap();
-        let readback = host.read_back_buffer(Pool::Diagnostics, 512).unwrap();
+    /// The slots hold the bytes the source had at the list's first run and
+    /// zeros behind them, on a run after the source changed too, and nothing
+    /// past the slots is written.
+    fn check_replay(
+        host: &Host, shadow: &Arc<crate::shadow::Shadow>, compute: bool, slots: &[(u64, u64, u64)], dispatch: bool,
+    ) {
+        const BYTES: usize = 4096;
+        let (upload, data) = host.upload_buffer(Pool::Bind, BYTES as u64).unwrap();
+        let readback = host.read_back_buffer(Pool::Diagnostics, BYTES as u64).unwrap();
         let list = host.new_list_for(compute).unwrap();
-        list.prelude_card_snapshot(shadow, 0x10003, 13, 256).unwrap();
-        list.prelude_card_snapshot(shadow, 0x10041, 17, 256).unwrap();
+        // Never zero, so a byte the capture left alone shows.
+        let payload = std::array::from_fn::<_, BYTES, _>(|i| (i % 251 + 1) as u8);
+        let mut expected = Vec::new();
+        for &(from, len, need) in slots {
+            list.prelude_card_snapshot(shadow, 0x10000 + from, len, need).unwrap();
+            expected.extend_from_slice(&payload[from as usize..(from + len) as usize]);
+            expected.resize(expected.len() + (need - len) as usize, 0);
+        }
+        assert!(expected.len() < BYTES);
+        expected.extend_from_slice(&payload[expected.len()..]);
         let slab = list.record.session().prelude_constants(|c| c.slabs[0].0.clone());
-        // SAFETY: all buffers are at least 512 bytes, held across each
-        // synchronous execute. Map only after the readback copy completes.
+        // SAFETY: the source has 512 bytes and the other buffers at least
+        // BYTES, held across each synchronous execute. Map only after the
+        // readback copy completes.
         unsafe {
             list.note_gpu_work();
             crate::barriers::sync_on(&list.list7);
-            list.list.CopyBufferRegion(&readback, 0, &slab, 0, 512);
+            list.list.CopyBufferRegion(&readback, 0, &slab, 0, BYTES as u64);
             list.close();
-            let payload = std::array::from_fn::<_, 512, _>(|i| (i % 251 + 1) as u8);
             for again in [false, true] {
                 let prep = host.new_list().unwrap();
                 prep.note_gpu_work();
                 if again {
-                    std::ptr::write_bytes(data, 0xdd, 512);
+                    std::ptr::write_bytes(data, 0xdd, BYTES);
                 } else {
-                    std::ptr::copy_nonoverlapping(payload.as_ptr(), data, 512);
-                    // Poison every padding byte before the first capture.
-                    prep.list.CopyBufferRegion(&slab, 0, &upload, 0, 512);
+                    std::ptr::copy_nonoverlapping(payload.as_ptr(), data, BYTES);
+                    // Poison the slab before the first capture.
+                    prep.list.CopyBufferRegion(&slab, 0, &upload, 0, BYTES as u64);
                 }
                 // Poison the readback too, so skipping the replay cannot pass.
-                prep.list.CopyBufferRegion(&readback, 0, &upload, 0, 512);
+                prep.list.CopyBufferRegion(&readback, 0, &upload, 0, BYTES as u64);
                 prep.list.CopyBufferRegion(&shadow.buffer, 0, &upload, 0, 512);
                 prep.close();
                 host.execute(&[&prep]);
@@ -27088,13 +27334,13 @@ mod fed_prelude_tests {
                     host.execute(&[&list]);
                 }
                 host.device.GetDeviceRemovedReason().unwrap();
+                // Only the dispatch's table takes scratch memory here.
+                assert_eq!(list.scratch_kept() != 0, dispatch);
                 let mut mapped = std::ptr::null_mut();
                 readback.Map(0, None, Some(&mut mapped)).unwrap();
-                let bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), 512);
-                assert_eq!(&bytes[..13], &payload[3..16]);
-                assert!(bytes[13..256].iter().all(|&v| v == 0));
-                assert_eq!(&bytes[256..273], &payload[65..82]);
-                assert!(bytes[273..].iter().all(|&v| v == 0));
+                let bytes = std::slice::from_raw_parts(mapped.cast::<u8>(), BYTES);
+                let wrong = bytes.iter().zip(&expected).position(|(a, b)| a != b);
+                assert_eq!(wrong, None, "compute {compute}, dispatch {dispatch}, again {again}");
                 readback.Unmap(0, None);
                 assert!(list.record.session().prelude_constants(|c| c.pending.copies.is_empty() && c.slabs.len() == 1));
             }

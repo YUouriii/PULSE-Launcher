@@ -1,13 +1,35 @@
 # Changelog
 
-## 1.1.0 - Engine prep and stability improvements
+## 1.1.0 - VODKA v0.9.2 integration, memory pressure fixes and frame pacing stability
 
-### Performance
-- **Lean shader translation cache:** Lean-stage unpromoted shader translation lookups now reuse a per-thread slot cache, avoiding a global lock and string allocation on hot repeated lookups (same translation identity).
-- **Host RAM floor (default restored):** Removed the automatic 768 MB host-RAM floor on systems with 16 GB RAM or less. The floor is now opt-in only via `LARP_HOST_RAM_FLOOR_MB` (upstream 634fc126 behavior).
+### Integration
+- **VODKA v0.9.2 integration repair:** Restored PULSE state after VODKA v0.9.2 integration and finished launcher low-memory evidence handling on the integration branch.
+
+### Frame pacing and presentation
+- **Blocking flip pacing:** Pace blocking flips and direct presents against one deadline to keep present timing consistent.
+- **Present wake reserve:** Include coarse wake delay in the Present reserve and restore 120 FPS headroom.
+- **Wake correction bound:** Limit Present wake correction to 500 microseconds or 3% of a frame.
+- **Steadier pacing under jitter:** Bound flip reserves and keep Present pacing steady across timer jitter.
+
+### Memory, streaming and uploads
+- **Low-memory release order:** Give RAM back in one order, off the frame's threads, and log the release path.
+- **Streaming pool shrink:** Shrink kept streaming pages in steps when RAM runs low.
+- **Idle mip read buffers:** Trim idle mip read buffers under RAM pressure.
+- **DStorage drain:** Drain realtime DStorage ring queues FIFO with an immediate polled-sync escape.
+- **Driver cache / PC buffer trim:** Re-trim NVIDIA DXCache and idle PC buffer heaps under low RAM.
+- **Host RAM floor (default restored):** The automatic 768 MB host-RAM floor on <= 16 GB systems is removed; the floor is opt-in only via `LARP_HOST_RAM_FLOOR_MB` (upstream 634fc126 behavior).
+- **Low-memory reservation:** Reserve the title's low memory before other work.
+
+### GPU correctness and safety
+- **Readback lifetime:** Keep mip readback resources alive until the copy fence completes.
+- **Readback ordering:** Copy readback objects behind the shader writes they follow (#9).
+- **Fed heap safety:** Never leave older bytes in the fed heap.
+
+### Shader/CPU overhead
+- **Lean shader translation cache:** Lean-stage unpromoted shader translation lookups reuse a per-thread slot cache, avoiding a global lock and string allocation on hot repeated lookups (same translation identity).
 
 ### Notes
-- Engine/runtime changes only; no controlled gameplay A/B performance claim is included in this release. Validate on your hardware/settings.
+- Engine/runtime changes only. No controlled gameplay A/B performance win is claimed for this release; validate on your hardware/settings.
 
 ## 1.0.1 - Benchmark download fix, separate Runtimes section and spacing
 

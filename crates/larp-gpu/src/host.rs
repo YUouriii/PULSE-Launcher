@@ -12626,41 +12626,6 @@ impl<T> ReadNow<T> {
     }
 }
 
-/// The single copy slot of [`Host::read_now`]. If signalling or waiting fails,
-/// keep both resources with the list and allocator until its private fence
-/// confirms completion. An unsignalled copy can block further reads, but
-/// repeated requests cannot allocate more buffers behind it.
-struct ReadNow<T> {
-    sent: u64,
-    pending: Option<(T, T)>,
-}
-
-impl<T> ReadNow<T> {
-    fn take_completed(&mut self, done: u64) -> Option<T> {
-        if done == u64::MAX || done < self.sent {
-            return None;
-        }
-        self.pending.take().map(|(_, buffer)| buffer)
-    }
-
-    fn run<C, E>(
-        &mut self,
-        completed: impl Fn() -> u64,
-        record: impl FnOnce() -> Result<(C, T, T), E>,
-        execute_and_wait: impl FnOnce(C, u64) -> Result<(), E>,
-    ) -> Result<Option<T>, E> {
-        if self.pending.is_some() && self.take_completed(completed()).is_none() {
-            return Ok(None);
-        }
-        let (cmd, texture, buffer) = record()?;
-        self.sent += 1;
-        self.pending = Some((texture, buffer));
-        execute_and_wait(cmd, self.sent)?;
-        // A wake alone cannot prove that this copy completed.
-        Ok(self.take_completed(completed()))
-    }
-}
-
 /// What the thread that lands flights fetches card copies' pieces with
 /// ([`late`]): a list, a fence and an event of its own (the host's are
 /// behind the submission lock), and the memory the pieces come down to.

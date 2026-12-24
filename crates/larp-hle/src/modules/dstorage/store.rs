@@ -1,4 +1,4 @@
-//! The decoded-result store keeps file-backed BCPack results across runs.
+﻿//! The decoded-result store keeps file-backed BCPack results across runs.
 //! Large plain zlib results are opt-in with `LARP_DSTORAGE_STORE_ZLIB=1`.
 //!
 //! An entry is keyed by what decides its bytes: the file as the title
@@ -145,7 +145,7 @@ impl Hasher for KeyHasher {
 }
 
 // A growing map only stalls readers of the same shard. Adapted from
-// @fantastic-candy (upstream#2181) for the batched writer.
+// @fantastic-candy (skuza-oss/vodka#2181) for the batched writer.
 const SHARD_BITS: u32 = 4;
 const INDEX_SHARDS: usize = 1 << SHARD_BITS;
 type IndexMap = HashMap<Key, Loc, BuildHasherDefault<KeyHasher>>;
@@ -576,7 +576,7 @@ impl Pair {
 
 pub(super) fn read_all_at(file: &std::fs::File, mut out: &mut [u8], mut at: u64) -> std::io::Result<()> {
     while !out.is_empty() {
-        match file.seek_read(out, at)? {
+        match super::shield::file_read(|| file.seek_read(out, at))? {
             0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
             n => {
                 out = &mut out[n..];
@@ -1171,19 +1171,8 @@ fn append_batch(
 ) -> std::io::Result<()> {
     append_batch_with(
         store, files, batch, write_buf, index_buf,
-        writer_disk_free, write_all_at,
+        super::super::storage::disk_free, write_all_at,
     )
-}
-
-#[cfg(not(test))]
-use super::super::storage::disk_free as writer_disk_free;
-
-// Fixtures test the writer, not the volume the tests run on. Report ample
-// space so they pass below the floor too. The floor and unknown-space cases
-// inject their own values through append_batch_with.
-#[cfg(test)]
-fn writer_disk_free(_: &Path) -> u64 {
-    1 << 40
 }
 
 fn append_batch_with(

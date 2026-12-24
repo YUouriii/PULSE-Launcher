@@ -1,4 +1,4 @@
-//! The console's DirectStorage (`XCRDAPI.dll`): a factory that opens files
+﻿//! The console's DirectStorage (`XCRDAPI.dll`): a factory that opens files
 //! and creates request queues and status arrays the title polls. Its
 //! interfaces have grown since 2020 (new interface ids, new slots); the
 //! slots here are the ones the title calls, read from its call
@@ -657,7 +657,7 @@ struct Lanes {
     staging: u64,
     /// A worker waited for staging space since the last wake.
     starved: bool,
-    /// Weighted round robin: each class's virtual time (bytes × cost), and
+    /// Weighted round robin: each class's virtual time (bytes Ã— cost), and
     /// the time of the last start; within a class, the lane clock of the
     /// last start.
     clock: [u64; 4],
@@ -2477,7 +2477,6 @@ fn note_transient_retry(error: &std::io::Error) {
 /// actual prefix read on error, never the size of the allocated buffer.
 #[inline]
 fn read_exact_at(file: &std::fs::File, out: &mut [u8], offset: u64) -> Result<(), (usize, HRESULT)> {
-    let _noted = larp_gpu::disk_read(out.len());
     read_exact_with(
         out,
         offset,

@@ -59,6 +59,14 @@ fn crash_evidence(report: &RunReport, root: &Path, data_dir: &Path) -> (String, 
     }
 }
 
+/// The game's 32-bit memory did not fit below 4 GB. Nothing is wrong with the
+/// game files. Only says what to look at: Windows settings are the user's.
+pub(super) const LOW_MEMORY: &str = if crate::platform::WRAPPED {
+    "Something is using memory the game needs, so the game could not start. Try again without mods."
+} else {
+    "Something is using memory the game needs, so the game could not start. Check that Bottom-up ASLR and High-entropy ASLR are on in Windows Exploit protection, restart Windows, and try without mods."
+};
+
 pub(super) fn diagnose_exit(
     kind: Kind,
     report: &RunReport,
@@ -108,6 +116,8 @@ pub(super) fn diagnose_exit(
     // falling back to generic access violation or paging file advice.
     let message = match &crash {
         Some(card) if card.id == "rtss-dlss-fg" => crash::rtss_message(),
+        // Keep the original diagnosis in launcher.log even when the UI offers recovery.
+        _ if diagnostics.low_memory_crash(kind, code, &tail) => LOW_MEMORY.to_owned(),
         _ => diagnose_run(kind, code, diagnostics.panic.as_deref(), &tail),
     };
     (message, startup, crash)

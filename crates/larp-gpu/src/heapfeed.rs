@@ -2788,7 +2788,6 @@ pub fn written(address: usize, len: usize, event: Event) {
         return;
     }
     let end = address.saturating_add(len);
-    // `LARP_HEAP_DIRECT`: the feed's lock orders every mark (never the shard path).
     let sharded = |start, stop| written_sharded(address, end, start, stop, event);
     let Some(held) = route(&RANGE, address, end, sharded, feed) else {
         return;
@@ -5229,8 +5228,7 @@ mod coalesce_tests {
             writes.append(&mut shard.pending_small);
             scratches.push(std::mem::take(&mut shard.scratch));
         }
-<<<<<<< HEAD
-        flush_sharded_batch(&mut writes, &scratches, 0, &[], 0, 7, arena, &mut Vec::new(), &mut Vec::new(), queued);
+        flush_sharded_batch(&mut writes, false, &scratches, 0, &[], 0, 7, arena, &mut Vec::new(), &mut Vec::new(), queued);
     }
 
     /// The copies of one submission, applied to `card` by their numbers.

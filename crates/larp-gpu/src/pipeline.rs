@@ -1941,19 +1941,46 @@ impl Shader {
     /// (`larp_shader::emit::with_promote_cbvs_disabled`) and no replacement:
     /// the stage's smallest set of root parameters. Stored in a side table so
     /// `struct Shader`'s layout stays unchanged across parallel workers.
+    /// Draws reach this per lean stage, so each thread also caches the last
+    /// few side-table slots it resolved: a hit takes neither the table lock
+    /// nor a `String` clone, and the slot (hence the translation) is the
+    /// same one the table would give.
     #[inline(always)]
     pub(crate) fn unpromoted_translated(&self, quad: bool) -> Option<&Translated> {
         if self.container.is_empty() {
             return self.translated();
         }
-        static UNPROMOTED: std::sync::LazyLock<
-            Mutex<HashMap<(String, &'static str, bool), &'static OnceLock<Option<Translated>>>>,
-        > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
-        let slot: &'static OnceLock<Option<Translated>> = {
-            let mut map = UNPROMOTED.lock().unwrap_or_else(|e| e.into_inner());
-            let key = (self.hash.clone(), self.stage, quad);
-            *map.entry(key).or_insert_with(|| Box::leak(Box::new(OnceLock::new())))
-        };
+        thread_local! {
+            static UNPROMOTED_LOCAL: std::cell::RefCell<
+                Vec<(usize, &'static str, bool, String, &'static OnceLock<Option<Translated>>)>,
+            > = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        let me = std::ptr::from_ref(self) as usize;
+        let slot: &'static OnceLock<Option<Translated>> = UNPROMOTED_LOCAL.with(|local| {
+            let mut local = local.borrow_mut();
+            let found = local
+                .iter()
+                .find(|e| e.0 == me && e.1 == self.stage && e.2 == quad && e.3 == self.hash)
+                .map(|e| e.4);
+            match found {
+                Some(slot) => slot,
+                None => {
+                    static UNPROMOTED: std::sync::LazyLock<
+                        Mutex<HashMap<(String, &'static str, bool), &'static OnceLock<Option<Translated>>>>,
+                    > = std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+                    let slot: &'static OnceLock<Option<Translated>> = {
+                        let mut map = UNPROMOTED.lock().unwrap_or_else(|e| e.into_inner());
+                        let key = (self.hash.clone(), self.stage, quad);
+                        *map.entry(key).or_insert_with(|| Box::leak(Box::new(OnceLock::new())))
+                    };
+                    if local.len() >= 8 {
+                        local.remove(0);
+                    }
+                    local.push((me, self.stage, quad, self.hash.clone(), slot));
+                    slot
+                }
+            }
+        });
         if let Some(t) = slot.get() {
             return t.as_ref();
         }
@@ -3222,6 +3249,23 @@ mod shed_tests {
         assert!(!shed_dxil_enabled_from(Some("off")));
         assert!(!shed_dxil_enabled_from(Some(" FALSE ")));
     }
+    #[test]
+    fn unpromoted_translation_caches_its_slot_per_thread() {
+        // Two instances with the helper's one hash share the side-table slot
+        // (stage, quad): the second instance, and repeats on this thread
+        // (the local cache), agree with the first resolution.
+        let a = shader("compute", b"unpromoted-cache-fixture", None, None);
+        let b = shader("compute", b"unpromoted-cache-fixture", None, None);
+        assert!(a.unpromoted_translated(false).is_none());
+        assert!(a.unpromoted_translated(false).is_none());
+        assert!(b.unpromoted_translated(false).is_none());
+        assert!(a.unpromoted_translated(true).is_none());
+        // An empty container bypasses the slot entirely.
+        let empty = shader("compute", b"", Some(translated(vec![1], false)), None);
+        let original = empty.translated.get().unwrap().as_ref().unwrap();
+        assert!(std::ptr::eq(empty.unpromoted_translated(false).unwrap(), original));
+    }
+
     #[test]
     fn store_dxil_moves_host_dxil_into_sheddable_slot() {
         let _fixture = DXIL_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());

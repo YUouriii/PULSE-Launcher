@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.0 - Engine prep and stability improvements
+
+### Performance
+- **Lean shader translation cache:** Lean-stage unpromoted shader translation lookups now reuse a per-thread slot cache, avoiding a global lock and string allocation on hot repeated lookups (same translation identity).
+- **Host RAM floor (default restored):** Removed the automatic 768 MB host-RAM floor on systems with 16 GB RAM or less. The floor is now opt-in only via `LARP_HOST_RAM_FLOOR_MB` (upstream 634fc126 behavior).
+
+### Notes
+- Engine/runtime changes only; no controlled gameplay A/B performance claim is included in this release. Validate on your hardware/settings.
+
 ## 1.0.1 - Benchmark download fix, separate Runtimes section and spacing
 
 ### Fixes

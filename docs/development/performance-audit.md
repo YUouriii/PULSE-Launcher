@@ -533,6 +533,24 @@ Hypotheses the first breakdown run will separate, none decided yet:
   hitches 13.1/min, `thin_wait_ms` present mean 31.85, free RAM p50 697 MB.
   Because it ran `auto` deferral without Play Boost, it is an attribution run,
   not a production-default benchmark.
+- **PC RAM floor for shadow card copies is opt-in again** (upstream
+  `634fc126`, ported on `integration/vodka-v092-performance`):
+  `host_ram_floor_mb` (`crates/larp-gpu/src/host.rs`) no longer auto-enables
+  a 768 MiB floor on hosts with <= 16 GiB RAM; `LARP_HOST_RAM_FLOOR_MB`
+  (positive MiB, bounded) turns it on, as in 0.9.0. This machine (15.9 GB)
+  previously crossed the floor whenever free RAM fell under 768 MiB —
+  common in the sessions above — and every big shadow mirrored then stayed
+  host-only in PC memory for its life instead of promoting to a card copy,
+  pinning RAM and adding CPU-snapshot writes. Upstream found no run gained
+  from the automatic floor. Card placement remains budget-gated
+  (`card_for` failure still falls back to the host copy), and the env key
+  was already runtime-only in the shader manifest, so identity is
+  unchanged. Verified: `host_ram`/`shadow` floor tests and the full
+  `larp-gpu` lib suite pass (2,556 passed, 0 failed, 83 ignored); fast
+  iteration build (`target\fast`, thin LTO) compiles. Locked-route
+  gameplay A/B (free-RAM floor, pages-in/s, `prep_ms`/`thin_wait_ms`,
+  hitches/min, visual pop-in check) is still pending; not a measured win
+  yet, and the production build/profile and installed v1.0.1 are unchanged.
 
 ## Test machine and data source
 

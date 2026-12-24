@@ -771,9 +771,9 @@ mod tests {
         assert_eq!(
             legacy_pass().to_hex().as_str(),
             if include_str!("../pipeline.rs").contains("\r\n") {
-                "0f4ba1b1d746cfd04618d29e20391b07d1841eaac1fda0f0113b14e70f1bfb9c"
+                "de91226dc4ab898cd65d0e34bbe9748b75d3dbb7a10242188aab41947cf9f32b"
             } else {
-                "2ebcfeb20d3a289478bd2821699bcedeba3cfb8d6bbb940eb7219c3ad381c42b"
+                "2b0a23031fe14c8c8027b1c8ee6853360a8f4d3d85128d4485eace5f4a8ba2a8"
             }
         );
     }

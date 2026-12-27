@@ -88,6 +88,7 @@ pub(super) const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_RT",
     "LARP_SUBRENDER_WORKERS",
     "LARP_LAZY_PIPELINES",
+    "LARP_LAZY_DRAWN_REPLAY",
     "LARP_PERF_OVERLAY",
     "LARP_HIDE_PIPELINE_BANNER",
     "LARP_GAME_LANGUAGE",
@@ -485,6 +486,13 @@ fn build_for_adapter(
     child
         .env(
             "LARP_LAZY_PIPELINES",
+            if launch.lazy_pipelines { "1" } else { "0" },
+        )
+        // Lazy mode should replay the exact graphics pipelines drawn in an
+        // earlier session before the title reaches those areas again. Without
+        // this, lazy compilation only postpones the same first-use stalls.
+        .env(
+            "LARP_LAZY_DRAWN_REPLAY",
             if launch.lazy_pipelines { "1" } else { "0" },
         )
         .env(

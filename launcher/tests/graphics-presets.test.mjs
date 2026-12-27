@@ -34,7 +34,7 @@ function fixture(arch = 'ampere') {
     config: { activeProfile: 'Default', profiles: {}, launch: { console: 'series-s', resolution: 'default',
       useMfgUnlocker: false, dlssInt8: 'off' }, paths: { dataDir: 'data', larpExe: 'test' } },
     settingsLoaded: true, hardwarePending: false, hardware: { arch, vramBytes: 12 * 2 ** 30, displayWidth: 1920, displayHeight: 1080 },
-    definitions: new Map(advanced.map(([, key]) => [key, { key, advanced: true }])),
+    definitions: new Map([...advanced.map(([, key]) => [key, { key, advanced: true }]), ['full_reflections', { key: 'full_reflections' }]]),
     values: { frame_rate: '40', motion_blur: 'on', depth_of_field: 'off', hdr: 'on', gamma: '10', panel_scale: '75%' },
     hdrSliderFields: [], writes: [], pendingSettingWrites: {}, packages: [], runtimesChecked: true,
     t, tx: t, listSeparator: () => ', ', esc: String, icons: {}, launchFields, consoleField: launchFields.find(f => f.key === 'console'),
@@ -126,6 +126,7 @@ test('all four graphics tiers preserve the console profile and personal choices 
 
 test('Undo restores only preset changes that have not been edited since', () => {
   const app = fixture('rdna3')
+  assert.ok(app.graphicsPresets().filter(preset => preset.id !== 'tuned').every(preset => preset.settings.full_reflections === 'on'))
   app.applyGraphicsPreset('quality')
   app.applyGraphicsPreset('balanced')
   assert.equal(app.values.crowd_density, '75%')
@@ -137,7 +138,7 @@ test('Undo restores only preset changes that have not been edited since', () => 
   assert.equal(app.values.texture_detail, '1 level down')
   assert.equal(app.settingValue('frame_generation'), 'default')
   assert.equal(app.values.crowd_density, '100%')
-  assert.deepEqual(app.writes.at(-1), { draw_scale: '90%', crowd_density: '100%', traffic_density: '100%', upscaler_mode: 'native', full_reflections: 'on' })
+  assert.deepEqual(app.writes.at(-1), { draw_scale: '90%', crowd_density: '100%', traffic_density: '100%', upscaler_mode: 'native' })
 })
 
 test('Undo remembers the values applied even if the caller reuses the edit', () => {
@@ -413,9 +414,10 @@ test('Play warns about a manual DLSS conflict before launch and clears it at nat
 test('Graphics shows the active preset, gated Pro and a profile-scoped one-step Undo', () => {
   const app = fixture()
   const html = app.fields(['preset','console'])
-  assert.match(html, /Quality preset.*Console profile/s)
-  assert.match(html, /data-profile="balanced"/)
-  assert.doesNotMatch(app.renderPresetRow(), /aria-checked="true"/)
+  assert.match(html, /VRAM preset.*Console profile/s)
+  assert.match(html, /data-profile="vram-12"/)
+  assert.match(html, /data-profile="vram-12plus"/)
+  assert.match(app.renderPresetRow(), /data-row-key="vram-preset"/)
   assert.match(app.defaultResolutionLabel(), /Auto \(1920×1080\)/)
   const { displayWidth, displayHeight } = app.hardware
   Object.assign(app.hardware, { displayWidth: 3840, displayHeight: 1600 })

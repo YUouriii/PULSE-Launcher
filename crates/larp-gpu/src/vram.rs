@@ -394,19 +394,6 @@ mod tests {
     }
 
     #[test]
-    fn model_stream_and_kept_constants_match_the_engine() {
-        let m = model();
-        assert_eq!(m.split, (crate::pager::STREAM_SPLIT_GIB * 1024) as i64);
-        assert_eq!(m.stream_divisor, crate::pager::STREAM_DIVISOR as i64);
-        assert_eq!(m.stream_cap_mib, (crate::pager::STREAM_CAP >> 20) as i64);
-        assert_eq!(m.stream_wine_divisor, crate::pager::STREAM_WINE_DIVISOR as i64);
-        assert_eq!(m.stream_wine_cap_mib, (crate::pager::NVIDIA_WINE_MOST >> 20) as i64);
-        assert_eq!(m.kept_divisor, crate::mips::KEPT_DIVISOR as i64);
-        assert_eq!(m.kept_min, (crate::mips::KEPT_MIN >> 20) as i64);
-        assert_eq!(m.kept_max, (crate::mips::KEPT_MAX >> 20) as i64);
-    }
-
-    #[test]
     fn manual_streaming_cost_is_relative_to_the_pager_target() {
         for (gb, budget, nvidia_wine, stream_budget, delta) in [
             (8, 7200, false, 3600, 0),

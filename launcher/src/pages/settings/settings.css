@@ -30,4 +30,3 @@
 .settings-group .kb-pills { max-inline-size: 280px; }
 .adv-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .adv-section-head .adv-section-title { flex: 1 1 auto; }
-.section-reset { flex: none; height: 26px; padding-inline: 10px; font-size: 11.5px; }

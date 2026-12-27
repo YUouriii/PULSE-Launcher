@@ -1,4 +1,17 @@
-﻿# Changelog
+# Changelog
+
+## 1.3.0 - clearer graphics presets and smoother pipeline reuse
+
+### Launcher
+- **Graphics setup:** Grouped quality choices around the GPU's VRAM tier and removed repeated section reset buttons. Every graphics tier now enables full reflections, with draw distance and detail adjusted for the card.
+- **Weather fix:** Enabled PULSE's Dynamic Weather Fix by default for new setups. Players can turn it off in Game → Fixes.
+
+### Runtime
+- **Lazy pipeline replay:** Lazy pipeline mode now enables replay of pipelines drawn in earlier sessions, so the game can prepare them before those areas are revisited.
+
+### Cache notes
+- Full reflections can request pipeline variants that were not in a player's previous cache, so shader preparation can occur the first time those effects are used. Existing cache data is not cleared.
+
 
 ## 1.2.0 - VRAM presets, agent-gated DLSS paths, RAM and worker visibility
 

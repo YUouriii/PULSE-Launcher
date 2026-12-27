@@ -466,6 +466,7 @@ function writeFixture() {
   const app = {
     config: { activeProfile: 'Mine', paths: { dataDir: 'data' }, launch: { console: 'series-x' } },
     values: { bvh_quality: 'ultra' }, pendingSettingWrites: {}, settingsRequest: 0, savingCount: 0,
+    definitions: new Map([['bvh_quality', { key: 'bvh_quality' }]]),
     setupResults: {}, tab: 'System', structuredClone, t: String, el() {}, updateSyncPill() {},
     configQueue: Promise.resolve(), settingsQueue: Promise.resolve(), bindingsQueue: Promise.resolve(),
     renderPane() {}, refreshSettings() {}, flashSaved() {}, window: { clearTimeout() {} },

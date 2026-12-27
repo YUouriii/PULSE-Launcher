@@ -14,13 +14,13 @@ export type GraphicsPreset = {
 
 const profiles = [
   { id: 'max-fps', label: 'Ultra Performance', mode: 'performance', draw: '50%', density: '40%',
-    sharpness: 'soft', reflections: 'off',
+    sharpness: 'soft', reflections: 'on',
     hint: 'Maximum FPS with aggressive performance-focused settings.' },
   { id: 'performance', label: 'Performance', mode: 'balanced', draw: '70%', density: '50%',
-    sharpness: 'sharp', reflections: 'off',
+    sharpness: 'sharp', reflections: 'on',
     hint: 'Smooth gameplay with good visual quality.' },
   { id: 'balanced', label: 'Balanced', mode: 'quality', draw: '80%', density: '75%',
-    sharpness: 'sharp', reflections: 'off',
+    sharpness: 'sharp', reflections: 'on',
     hint: 'A sensible balance between performance and image quality.' },
   { id: 'quality', label: 'Cinematic', mode: 'native', draw: '100%', density: '100%',
     sharpness: 'sharp', reflections: 'on',
@@ -168,6 +168,7 @@ function tunedSettings(nvidia: boolean, fg: ReturnType<typeof smartFrameGenerati
       ...fg.settings,
       upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: tier.mode,
       texture_detail: texture, draw_scale: atMost(tier.draw, cpu.draw), lod_scale: 'default',
+      full_reflections: 'on',
       crowd_density: atMost(tier.density, cpu.density), traffic_density: atMost(tier.density, cpu.density),
     }
     for (const key of pins) delete settings[key]
@@ -237,15 +238,15 @@ export function graphicsPresets() {
 const vramTiers = [
   { id: 'vram-6', label: '6 GB', hint: 'For 6 GB cards (e.g. RTX 3050/4060): capped VRAM and stream budgets, lower textures, no Ray Reconstruction, Frame Warp or Neural Rendering.',
     launch: { console: 'series-s', cardBudget: 5120, streamBudget: 1536, keptMipsMb: 128, dstorageCacheGb: 2, dlssPreset: 'K' },
-    mode: 'performance', texture: '2 levels down', sharpness: 'soft', reflections: 'off', draw: '70%', density: '50%',
+    mode: 'performance', texture: '2 levels down', sharpness: 'soft', reflections: 'on', draw: '70%', density: '50%',
     extra: { ray_reconstruction: 'off', neural_rendering: 'off', frame_warp: 'off' } },
   { id: 'vram-8', label: '8 GB', hint: 'For 8 GB cards: capped budgets with headroom for frame generation, textures one level down.',
     launch: { cardBudget: 6656, streamBudget: 2560, keptMipsMb: 192, dstorageCacheGb: 4 },
-    mode: 'balanced', texture: '1 level down', sharpness: 'sharp', reflections: 'off', draw: '80%', density: '65%',
+    mode: 'balanced', texture: '1 level down', sharpness: 'sharp', reflections: 'on', draw: '80%', density: '65%',
     extra: {} },
   { id: 'vram-12', label: '12 GB', hint: 'For 12 GB cards: automatic VRAM budgets, full textures, quality upscaling.',
     launch: { cardBudget: null, streamBudget: null, keptMipsMb: null, dstorageCacheGb: 6 },
-    mode: 'quality', texture: 'full', sharpness: 'sharp', reflections: 'off', draw: '90%', density: '75%',
+    mode: 'quality', texture: 'full', sharpness: 'sharp', reflections: 'on', draw: '90%', density: '75%',
     extra: {} },
   { id: 'vram-12plus', label: '12 GB+', hint: 'For 12 GB and larger cards: automatic budgets, full textures and reflections, richest draw and density.',
     launch: { cardBudget: null, streamBudget: null, keptMipsMb: null, dstorageCacheGb: null },

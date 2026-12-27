@@ -215,6 +215,7 @@ const script = launcherScript([...view.statements.filter(node => !ts.isImportDec
 function fixture() {
   const app = {
     config: config({ console: 'series-x', dlssPreset: 'M' }), hardware: ampere, hardwarePending: false,
+    definitions: new Map(),
     isNvidiaGpu: () => true, dlssFgStackState: () => ({}), t: String, refreshSettingsViewPreservingFocus() {},
     settingValue: key => app.pendingSettingWrites[key] ?? app.values[key] ?? 'default',
     settingsLoaded: true, values: { ...stacked }, pendingSettingWrites: {}, writes: [], evaluateConfigFit, evaluateRamFit, outputSize, trimEdits, fitHardware, fitSignature,

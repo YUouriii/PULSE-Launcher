@@ -1,5 +1,5 @@
 import { icons, launchFields } from '../../controls'
-import { activeConsoleProfile, needsMoreVram, graphicsPresets, matchesPreset, matchesVramPreset, presetHistory, recommendedVramPresetId, vramPresets } from '../../graphics-presets'
+import { activeConsoleProfile, needsMoreVram, matchesVramPreset, presetHistory, recommendedVramPresetId, vramPresets } from '../../graphics-presets'
 import { t } from '../../i18n'
 import {
   getFieldDimState, isBusyProcess, isNvidiaGpu, renderSegmentedHtml, runtimeInstallStatus,
@@ -70,14 +70,8 @@ function renderDlssRuntimeCallouts(): string {
 export { renderDlssRuntimeCallouts }
 
 export function renderPresetRow(): string {
-  const presets = graphicsPresets()
-  const current = presets.find(matchesPreset)
-  const history = presetHistory(current?.id)
-  const reset = presets.find(item => item.id === history?.id) ?? presets.find(item => item.id === 'balanced')!
+  const history = presetHistory()
   const pending = state.hardwarePending || !state.settingsLoaded
-  const buttons = presets.map(item => `<button type="button" class="seg-btn" role="radio" id="graphics-${item.id}"
-    data-action="graphics-preset" data-profile="${item.id}" title="${tx(item.hint)}" aria-checked="${item === current}"
-    tabindex="${item === (current ?? reset) ? 0 : -1}"${pending ? ' disabled' : ''}>${tx(item.label)}</button>`).join('')
   const tiers = vramPresets()
   const currentTier = tiers.find(matchesVramPreset)
   const recommended = recommendedVramPresetId()
@@ -88,16 +82,9 @@ export function renderPresetRow(): string {
   return `<div class="setting-row" data-row-key="vram-preset">
     <div class="setting-info">
       <span class="setting-label">${tx('VRAM preset')}</span>
-      <span class="setting-desc">${tx("Pick your GPU's VRAM. Applies safe memory and graphics defaults for this PC.")}</span>
     </div>
     <div class="setting-control-cell">
       ${showUndo ? `<button type="button" class="btn sm" data-action="undo-preset">${tx('Undo')}</button>` : ''}
       <div class="segmented" role="radiogroup" aria-label="${tx('VRAM preset')}">${tierButtons}</div>
-    </div></div>
-    <div class="setting-row" data-row-key="preset">
-    <div class="setting-info"><span class="setting-label">${tx('Quality preset')}</span></div>
-    <div class="setting-control-cell">
-      <button type="button" class="revert-btn" data-action="graphics-preset" data-profile="balanced" title="${tx('Reset to default')}"${pending ? ' disabled' : ''}>${icons.revert}</button>
-      <div class="segmented" role="radiogroup" aria-label="${tx('Quality preset')}">${buttons}</div>
     </div></div>`
 }

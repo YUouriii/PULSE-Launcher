@@ -58,6 +58,7 @@ Outputs: `dist/pulse-win64.zip`, `dist/SHA256SUMS.txt`, `dist/PULSE-Setup.exe` (
 - Watchdog: if no frame arrives for 30 s during play, the launcher offers a restart.
 - Shader cache verify/repair tool available in the Mods tab.
 - Online mod browser (vicemods6.com) available in the Mods tab (download to mods folder; enable manually).
+- PULSE's built-in Dynamic Weather Fix is enabled by default for new setups and can be turned off in Game → Fixes.
 - Play button auto-runs shader preparation before first play when shaders are not ready.
 
 ## Linux and Proton parity

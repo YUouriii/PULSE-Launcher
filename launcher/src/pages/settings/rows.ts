@@ -122,33 +122,21 @@ function fields(keys: string[], filtering = false): string {
   }).join('')}</div>`
 }
 
-// Required install paths and navigation rows have no default to restore.
-const groupResetSkip = new Set([
-  'preset', 'palette', 'version', 'desktopShortcut', 'experimental', 'driverProfile', 'keybinds',
-  'gameDir', 'larpExe', 'dataDir', 'cacheDir',
-])
-
-function group(label: string, contents: string, keys: string[] = []): string {
-  const resettable = keys.filter(key => !groupResetSkip.has(key))
-  const reset = resettable.length
-    ? `<button type="button" class="btn sm ghost section-reset" data-action="reset-group"
-        data-reset-group="${esc(label)}" data-reset-keys="${esc(resettable.join(','))}"
-        title="${tx('Reset {0}', t(label))}">${tx('Reset to default')}</button>`
-    : ''
+function group(label: string, contents: string): string {
   return `<div class="adv-section"><div class="adv-section-head">
-    <h3 class="adv-section-title">${tx(label)}</h3>${reset}</div>${contents}</div>`
+    <h3 class="adv-section-title">${tx(label)}</h3></div>${contents}</div>`
 }
 
 export function renderSection(section: Section, filtering: boolean): string {
   switch (section.id) {
     case 'controls':
-      return renderKeybindsTab(false) + group('Controller', fields(groups.controls![2][1]), groups.controls![2][1])
+      return renderKeybindsTab(false) + group('Controller', fields(groups.controls![2][1]))
     case 'keybinds':
       return renderKeybindsTab()
     case 'launcher':
       return renderAppearanceSection() +
-        group('Behavior', fields(['autoMinimize', 'boostMode', 'autoRuntimes']) + renderLauncherRows() + renderSubviewLink('version'), groups.launcher![1][1]) +
-        group('Folders', gameTabPathKeys.map(renderPathSettingRow).join(''), groups.launcher![2][1]) +
+        group('Behavior', fields(['autoMinimize', 'boostMode', 'autoRuntimes']) + renderLauncherRows() + renderSubviewLink('version')) +
+        group('Folders', gameTabPathKeys.map(renderPathSettingRow).join('')) +
         (state.boot?.platform?.runnerChoices.length ? renderPins() : '')
     case 'version':
       return filtering ? '' : `<div class="version-view">
@@ -167,15 +155,15 @@ export function renderSection(section: Section, filtering: boolean): string {
             <button type="button" class="btn sm" data-action="reset-experimental">${tx('Reset')}</button>` : ''}
         </div>` + advancedGroups.map(label => {
           const keys = section.keys.filter(key => advancedGroup(state.definitions.get(key)!) === label)
-          return keys.length ? group(label, fields(keys), keys) : ''
+          return keys.length ? group(label, fields(keys)) : ''
         }).join('')
     }
     case 'graphics':
       // Presets sit above the list. Search still finds them as a row.
-      if (!filtering) return group('Preset', fields(groups.graphics![0][1], false), groups.graphics![0][1]) +
-        groups.graphics!.slice(1).map(([label, keys]) => group(label, fields(keys), keys)).join('')
+      if (!filtering) return group('Preset', fields(groups.graphics![0][1], false)) +
+        groups.graphics!.slice(1).map(([label, keys]) => group(label, fields(keys))).join('')
     // falls through
     default:
-      return groups[section.id]!.map(([label, keys]) => group(label, fields(keys, filtering), keys)).join('')
+      return groups[section.id]!.map(([label, keys]) => group(label, fields(keys, filtering))).join('')
   }
 }

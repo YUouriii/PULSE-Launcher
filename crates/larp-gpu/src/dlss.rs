@@ -2058,6 +2058,33 @@ fn combine_rr_masks() -> bool {
     })
 }
 
+fn rr_mask_reject(
+    desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
+    render: [u32; 2],
+) -> &'static str {
+    use windows::Win32::Graphics::{Direct3D12::*, Dxgi::Common::*};
+    if desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D {
+        return "dimension";
+    }
+    if desc.DepthOrArraySize != 1 {
+        return "array";
+    }
+    if desc.SampleDesc.Count != 1 {
+        return "samples";
+    }
+    if desc.Flags.contains(D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) {
+        return "deny_srv";
+    }
+    if desc.Width < u64::from(render[0]) || desc.Height < render[1] {
+        return "size";
+    }
+    match desc.Format {
+        DXGI_FORMAT_R8_TYPELESS | DXGI_FORMAT_R8_UNORM => "ok",
+        DXGI_FORMAT_R16_UNORM | DXGI_FORMAT_R16_FLOAT | DXGI_FORMAT_R32_FLOAT => "ok",
+        _ => "format",
+    }
+}
+
 fn rr_mask_format(
     desc: &windows::Win32::Graphics::Direct3D12::D3D12_RESOURCE_DESC,
     render: [u32; 2],
@@ -2074,6 +2101,64 @@ fn rr_mask_format(
         DXGI_FORMAT_R16_UNORM | DXGI_FORMAT_R16_FLOAT | DXGI_FORMAT_R32_FLOAT => Some(desc.Format),
         _ => None,
     }
+}
+
+fn mask_diag_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("LARP_DLSS_MASK_DIAG").is_some())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn mask_diag(
+    desc: *const u8,
+    offset: usize,
+    state_offset: usize,
+    raw: This,
+    host_side: bool,
+    alias: bool,
+    resolved: Option<&ID3D12Resource>,
+    render: [u32; 2],
+) -> String {
+    let field = |at: usize| read::<u32>(desc, offset + 8 + at);
+    let state = read::<u32>(desc, state_offset);
+    let mut out = format!(
+        "ptr={:#x} null={} api[kind={} fmt={} {}x{} depth={} mips={} flags={:#x} usage={:#x} state={:#x} legacy={:?}] \
+         host_side={host_side} alias={alias}",
+        raw as usize,
+        raw.is_null(),
+        field(0),
+        field(4),
+        field(8),
+        field(12),
+        field(16),
+        field(20),
+        field(24),
+        field(28),
+        state,
+        crate::ffx::texture_legacy_state(state),
+    );
+    match resolved {
+        Some(t) => {
+            // SAFETY: a live host resource held by the dispatch.
+            let d = unsafe { t.GetDesc() };
+            let fmt = rr_mask_format(&d, render);
+            out.push_str(&format!(
+                " host[{}x{} dim={:?} fmt={:?} arr={} mips={} samples={} flags={:#x}] resolved=true out={:?} reject={}",
+                d.Width,
+                d.Height,
+                d.Dimension,
+                d.Format,
+                d.DepthOrArraySize,
+                d.MipLevels,
+                d.SampleDesc.Count,
+                d.Flags.0,
+                fmt.map(|f| f.0),
+                rr_mask_reject(&d, render),
+            ));
+        }
+        None => out.push_str(" resolved=false"),
+    }
+    out
 }
 
 /// Only substitute the converted mask when glass adds a readable input
@@ -2328,10 +2413,11 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             return;
         };
         let exposure = input(list, exposure);
-        let mask_state = (bias_mask::use_title()
+        let mask_host_side = bias_mask::use_title()
             && !title_mask.is_null()
-            && crate::resource::host_side(title_mask).is_some())
-            .then(|| read::<u32>(desc, MASK_STATE));
+            && crate::resource::host_side(title_mask).is_some();
+        let raw_mask_state = read::<u32>(desc, MASK_STATE);
+        let mask_state = mask_host_side.then_some(raw_mask_state);
         let mask_alias = mask_state.and_then(|_| crate::resource::alias_of(title_mask));
         let (title_reactive, restore_mask) = reactive_input(
             mask_state,
@@ -2360,9 +2446,12 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
         let combine = crate::rr::ready() && combine_rr_masks();
         let transparency = resource(TRANSPARENCY_OFFSET);
         // A repeated resource already has the reactive input's transition.
-        let state_glass = (combine && transparency != title_mask && !transparency.is_null()
-            && crate::resource::host_side(transparency).is_some())
-            .then(|| read::<u32>(desc, TRANSPARENCY_STATE));
+        let glass_host_side = combine
+            && transparency != title_mask
+            && !transparency.is_null()
+            && crate::resource::host_side(transparency).is_some();
+        let raw_glass_state = read::<u32>(desc, TRANSPARENCY_STATE);
+        let state_glass = glass_host_side.then_some(raw_glass_state);
         let glass_alias = state_glass.and_then(|_| crate::resource::alias_of(transparency));
         let (glass, restore_glass) = reactive_input(
             state_glass,
@@ -2376,6 +2465,36 @@ pub extern "system" fn dispatch(context: *mut *mut c_void, desc: *const u8) -> u
             Some((texture.clone(), format))
         });
         let combining = masks.is_some();
+        if mask_diag_on() {
+            let line = format!(
+                "use_title={} ready={} combine_allowed={} combine={} same_mask={} masks={} combining={} reactive{{{}}} \
+                 transparency{{{}}}",
+                bias_mask::use_title(),
+                crate::rr::ready(),
+                combine_rr_masks(),
+                combine,
+                transparency == title_mask,
+                masks.is_some(),
+                combining,
+                mask_diag(desc, MASK_OFFSET, MASK_STATE, title_mask, mask_host_side, mask_alias.is_some(), title_reactive, render),
+                mask_diag(
+                    desc,
+                    TRANSPARENCY_OFFSET,
+                    TRANSPARENCY_STATE,
+                    transparency,
+                    glass_host_side,
+                    glass_alias.is_some(),
+                    glass,
+                    render,
+                ),
+            );
+            static LAST: Mutex<Option<String>> = Mutex::new(None);
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if last.as_deref() != Some(line.as_str()) {
+                tracing::info!(diag = %line, "DLSS: mask inputs");
+                *last = Some(line);
+            }
+        }
         let guides = with_rr_masks(masks.unwrap_or_default(), || {
             crate::rr::gather(list, render, ctx.flags, color_res.as_ref(), depth_res.as_ref())
         });

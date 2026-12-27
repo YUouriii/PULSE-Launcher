@@ -1807,6 +1807,17 @@ enum Given {
 /// Keep the three streaming stages to two workers each on <=8C/16T hosts so
 /// texture/detile/event pools do not oversubscribe 8 physical cores.
 pub(crate) fn pool_workers(logical: usize) -> usize {
+    // LARP_MIPS_POOL_WORKERS (1..=8) overrides every mips stage at once;
+    // the texevent readers fall back to this too unless they have their own.
+    static ASKED: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+    if let Some(n) = ASKED.get_or_init(|| {
+        std::env::var("LARP_MIPS_POOL_WORKERS")
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .filter(|n| (1..=8).contains(n))
+    }) {
+        return *n;
+    }
     if logical <= 16 { 2 } else { (logical / 6).clamp(3, 4) }
 }
 
@@ -3005,9 +3016,16 @@ fn kept_budget(figures: Option<crate::cardmem::Figures>, cap: Option<u64>) -> Op
     Some((kept_limit(target, cap), asked))
 }
 
+/// The auto kept-mips ceiling: a divisor of the card target clamped to
+/// this range. Mirrored by the launcher fit model (vram-model.json
+/// kept_*); `vram::tests` and the launcher sync test pin the copies.
+pub(crate) const KEPT_DIVISOR: u64 = 24;
+pub(crate) const KEPT_MIN: u64 = 128 << 20;
+pub(crate) const KEPT_MAX: u64 = 512 << 20;
+
 /// An explicit launch limit takes precedence over the target-based ceiling.
 fn kept_limit(target: u64, cap: Option<u64>) -> u64 {
-    cap.unwrap_or_else(|| (target / 24).clamp(128 << 20, 512 << 20))
+    cap.unwrap_or_else(|| (target / KEPT_DIVISOR).clamp(KEPT_MIN, KEPT_MAX))
 }
 
 /// `LARP_KEPT_MIPS_MB=<n>`: an optional override of [`kept_limit`], in MiB.

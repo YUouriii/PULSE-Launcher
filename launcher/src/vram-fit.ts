@@ -1,4 +1,4 @@
-import { evaluateConfigFit, evaluateRamFit, fitHardware, fitSignature, trimEdits, type ConfigFit, type RamFit } from './budget'
+import { evaluateConfigFit, evaluateRamFit, fitHardware, fitSignature, ramTrimActions, trimEdits, type ConfigFit, type RamFit } from './budget'
 import { icons } from './controls'
 import {
   activeConsoleProfile, applyPreset, clearPresetHistory, consoleProfileEdit,
@@ -179,11 +179,22 @@ function canTrim(fit: ConfigFit): boolean {
 
 /** The action beside the headline: trim when over budget, then undo that trim. */
 export function renderFitHint(fit = currentFit()): string {
-  if (!fit.budget_gb) return ''
+  if (!fit.budget_gb && !currentRam()) return ''
   const undo = lastTrim ? `<button type="button" class="btn sm" id="undo-fit" data-action="undo-fit">${tx('Undo')}</button>` : ''
-  if (canTrim(fit)) return `<button type="button" class="btn sm primary" id="trim-fit" data-action="trim-fit">${tx('Trim to fit')}</button>${undo}`
+  if (canTrim(fit) || canRamTrim()) return `<button type="button" class="btn sm primary" id="trim-fit" data-action="trim-fit">${tx('Trim to fit')}</button>${undo}`
   return lastTrim ? `<span class="fit-hint">${tx('Graphics settings trimmed.')} ${undo}</span>` : ''
 }
+
+function ramActions(): ReturnType<typeof ramTrimActions> {
+  return state.hardware ? ramTrimActions(state.hardware, state.config, fitValues()) : []
+}
+
+function canRamTrim(): boolean {
+  return currentRam()?.verdict === 'over' && ramActions().length > 0 &&
+    (!lastTrim || lastTrim.signature !== fitSignature(state.hardware, state.config, fitValues()))
+}
+
+let autoRamTrimmed = false
 
 let autoTrimmed = false
 
@@ -191,7 +202,14 @@ let autoTrimmed = false
 export function autoTrimIfNeeded(): void {
   if (autoTrimmed || !state.settingsLoaded || state.hardwarePending || !state.hardware || state.editingProfile) return
   const fit = currentFit()
-  if (fit.verdict !== 'over' || !canTrim(fit)) return
+  if (fit.verdict !== 'over' || !canTrim(fit)) {
+    // RAM over on its own trims the same way, once per session.
+    if (!autoRamTrimmed && canRamTrim()) {
+      autoRamTrimmed = true
+      handleFitAction('trim-fit')
+    }
+    return
+  }
   autoTrimmed = true
   handleFitAction('trim-fit')
 }
@@ -202,11 +220,13 @@ export function handleFitAction(action: 'trim-fit' | 'undo-fit') {
   if (action === 'undo-fit' && lastTrim) {
     applyPreset(lastTrim.undo)
     lastTrim = undefined
-  } else if (action === 'trim-fit' && canTrim(fit)) {
-    const tier = lowerTier(fit)
+  } else if (action === 'trim-fit' && (canTrim(fit) || canRamTrim())) {
+    // VRAM over takes the tier path; RAM-only over takes the granular trims.
+    const ramOnly = fit.verdict !== 'over'
+    const tier = ramOnly ? undefined : lowerTier(fit)
     clearPresetHistory()
     const { apply, undo } = tier ? { apply: tier, undo: presetUndo(tier) }
-      : trimEdits(state.config, fitValues(), fit.trim_actions)
+      : trimEdits(state.config, fitValues(), ramOnly ? ramActions() : fit.trim_actions)
     applyPreset(apply)
     lastTrim = { context: trimContext(), signature: fitSignature(state.hardware, state.config, fitValues()), apply, undo }
   }

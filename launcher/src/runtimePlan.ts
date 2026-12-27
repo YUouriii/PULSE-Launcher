@@ -13,6 +13,12 @@ export function vendor(gpu?: Hardware): 'nvidia' | 'amd' | 'intel' | 'unknown' {
   return 'unknown'
 }
 
+// The INT8 accelerator is the RTX 20/30/40 path. RTX 50 cards use the
+// native DLSS stack and never want the INT8 package.
+export function int8Supported(arch: string | undefined): boolean {
+  return ['turing', 'rtx20', 'ampere', 'rtx30', 'ada', 'rtx40'].includes(arch ?? '')
+}
+
 // The provider describes which DLSS stack the selection needs, even before installation.
 export function frameGenProvider(arch: string | undefined, int8: boolean, multiplier: string,
   generator = 'dlss'): 'native' | 'unlocker' | 'int8' | 'none' {
@@ -72,7 +78,7 @@ export function runtimePlan(packages: Package[], gpu: Hardware | undefined, sele
   if (up !== 'off') wanted.add(up)
   if (up === 'dlss') {
     if (selected.rr === 'on') wanted.add('dlss-rr')
-    if (selected.int8) wanted.add('dlss-int8')
+    if (selected.int8 && int8Supported(gpu?.arch)) wanted.add('dlss-int8')
   }
   const fgActive = !['default', 'off'].includes(selected.generation)
   // A saved Frame Warp preference survives switching to an incompatible generator or disabling upscaling.

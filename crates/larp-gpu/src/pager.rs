@@ -640,6 +640,14 @@ pub fn install(title: Title, in_flight: fn(usize, usize) -> bool, budget: Option
     ASKED.store(budget.unwrap_or(0), Relaxed);
 }
 
+/// The stream-category policy constants. The launcher fit model mirrors
+/// them in vram-model.json (embedded by the advisor); `vram::tests` and
+/// the launcher's vram-model-sync test pin the copies together.
+pub(crate) const STREAM_SPLIT_GIB: u64 = 10;
+pub(crate) const STREAM_DIVISOR: u64 = 2;
+pub(crate) const STREAM_CAP: u64 = 3600 << 20;
+pub(crate) const STREAM_WINE_DIVISOR: u64 = 3;
+
 /// The target for scaling streaming categories. Use the explicit target when
 /// present. For an adapter under 10 GiB, use half the lesser of dedicated
 /// memory and the process budget, rounded down to 64 KiB. Cap at 3600 MiB
@@ -660,16 +668,16 @@ fn auto_category_target(asked: u64, process_budget: u64, physical: u64, nvidia_w
     }
     let avail = process_budget.min(physical);
     if nvidia_wine {
-        return (avail / 3).min(NVIDIA_WINE_MOST) & !0xFFFF;
+        return (avail / STREAM_WINE_DIVISOR).min(NVIDIA_WINE_MOST) & !0xFFFF;
     }
-    if physical >= (10 << 30) {
+    if physical >= (STREAM_SPLIT_GIB << 30) {
         return 0;
     }
-    (avail / 2).min(3600 << 20) & !0xFFFF
+    (avail / STREAM_DIVISOR).min(STREAM_CAP) & !0xFFFF
 }
 
 /// [`auto_category_target`]'s most on a discrete NVIDIA card under Wine.
-const NVIDIA_WINE_MOST: u64 = 3000 << 20;
+pub(crate) const NVIDIA_WINE_MOST: u64 = 3000 << 20;
 
 /// The target the launch asked for (`larp run --stream-budget`) lowers
 /// the larger category budgets relative to the console pool. Without an
@@ -690,6 +698,18 @@ const NVIDIA_WINE_MOST: u64 = 3000 << 20;
 /// after it has set the budgets and has read the pool's for nothing but
 /// that call's arguments, and no hand-out comes before it. A budget is a
 /// multiple of 64 KiB. A target at or above the native pool changes nothing.
+/// How much of the category target a pressured PC keeps. The streamed pool
+/// is host memory, so a machine already short of free RAM at init gets a
+/// smaller category residency; unknown free RAM changes nothing. The native
+/// total pool always stays (see [`lower_categories`]).
+fn ram_factor_mb(free_mb: Option<u64>) -> (u64, u64) {
+    match free_mb {
+        Some(free) if free < 1024 => (3, 4),
+        Some(free) if free < 2048 => (7, 8),
+        _ => (1, 1),
+    }
+}
+
 fn lower_categories() {
     let requested = ASKED.load(Relaxed) & !0xFFFF;
     let source = if requested != 0 { "--stream-budget" } else { "auto for this card's memory" };
@@ -701,6 +721,10 @@ fn lower_categories() {
     if asked == 0 {
         return;
     }
+    // A PC already short of free RAM keeps a smaller category residency.
+    let ram_free_mb = crate::ram::memory().map(|m| m.free >> 20);
+    let (ram_num, ram_den) = ram_factor_mb(ram_free_mb);
+    let asked = (u128::from(asked) * u128::from(ram_num) / u128::from(ram_den)) as u64 & !0xFFFF;
     let t = title();
     // SAFETY: init is paused and the title's native pool counter is live.
     let own = unsafe { (t.budget as *const u64).read_volatile() };
@@ -709,12 +733,18 @@ fn lower_categories() {
             tracing::warn!(
                 asked_mb = asked >> 20,
                 title_mb = own >> 20,
+                ram_free_mb = ?ram_free_mb,
+                ram_factor_num = ram_num,
+                ram_factor_den = ram_den,
                 "streamed memory: --stream-budget exceeds the native pool, leaving category budgets unchanged"
             );
         } else {
             tracing::info!(
                 asked_mb = asked >> 20,
                 title_mb = own >> 20,
+                ram_free_mb = ?ram_free_mb,
+                ram_factor_num = ram_num,
+                ram_factor_den = ram_den,
                 "streamed memory: the category target ({source}) is at or above the native pool, leaving category budgets unchanged"
             );
         }
@@ -725,10 +755,13 @@ fn lower_categories() {
     let Some(categories) = (unsafe { scale_categories(t, asked) }) else { return };
     let mb = |i: usize| categories.iter().map(|c| format!("{:.1}", c[i] as f64 / 1048576.0)).collect::<Vec<_>>().join(", ");
     tracing::info!(
-        "streamed memory: the native total pool stays {} MB; category target {} MB ({}), category budgets from {} MB to {} MB",
+        "streamed memory: the native total pool stays {} MB; category target {} MB ({}; free RAM {:?} MB factored {}/{}), category budgets from {} MB to {} MB",
         own >> 20,
         asked >> 20,
         source,
+        ram_free_mb,
+        ram_num,
+        ram_den,
         mb(0),
         mb(1)
     );
@@ -2952,6 +2985,17 @@ mod tests {
         assert_eq!(auto_category_target(0, 16 << 30, 16 << 30, false), 0);
         assert_eq!(auto_category_target(0, 0, 0, false), 0);
         assert_eq!(auto_category_target(0, 8 << 30, 0, false), 0);
+    }
+
+    #[test]
+    fn ram_factor_only_shrinks_the_target_on_a_pressured_pc() {
+        assert_eq!(ram_factor_mb(None), (1, 1));
+        assert_eq!(ram_factor_mb(Some(8192)), (1, 1));
+        assert_eq!(ram_factor_mb(Some(2048)), (1, 1));
+        assert_eq!(ram_factor_mb(Some(2047)), (7, 8));
+        assert_eq!(ram_factor_mb(Some(1024)), (7, 8));
+        assert_eq!(ram_factor_mb(Some(1023)), (3, 4));
+        assert_eq!(ram_factor_mb(Some(0)), (3, 4));
     }
 
     #[test]

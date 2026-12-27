@@ -1,5 +1,5 @@
 import { icons, launchFields } from '../../controls'
-import { activeConsoleProfile, needsMoreVram, graphicsPresets, matchesPreset, presetHistory } from '../../graphics-presets'
+import { activeConsoleProfile, needsMoreVram, graphicsPresets, matchesPreset, matchesVramPreset, presetHistory, recommendedVramPresetId, vramPresets } from '../../graphics-presets'
 import { t } from '../../i18n'
 import {
   getFieldDimState, isBusyProcess, isNvidiaGpu, renderSegmentedHtml, runtimeInstallStatus,
@@ -38,7 +38,8 @@ function renderDlssRuntimeCallouts(): string {
     { enabled: wantsXess, id: 'xess', label: 'Intel XeSS 3.0.2' },
     { enabled: dlssAvailable && settingValue('ray_reconstruction') === 'on', id: 'dlss-rr', label: t('DLSS Ray Reconstruction') },
     // The frame generator row already offers a single install for its entire stack.
-    { enabled: dlssAvailable && state.config.launch.dlssInt8 !== 'off' && selectedFrameGenProvider() !== 'int8',
+    { enabled: dlssAvailable && state.config.launch.dlssInt8 !== 'off' && selectedFrameGenProvider() !== 'int8'
+      && !['blackwell', 'rtx50'].includes(state.hardware?.arch ?? ''),
       id: 'dlss-int8', label: t('DLSS INT8 Accelerator') },
   ]
   const unavailable = !state.config.paths.larpExe
@@ -77,11 +78,26 @@ export function renderPresetRow(): string {
   const buttons = presets.map(item => `<button type="button" class="seg-btn" role="radio" id="graphics-${item.id}"
     data-action="graphics-preset" data-profile="${item.id}" title="${tx(item.hint)}" aria-checked="${item === current}"
     tabindex="${item === (current ?? reset) ? 0 : -1}"${pending ? ' disabled' : ''}>${tx(item.label)}</button>`).join('')
-  return `<div class="setting-row" data-row-key="preset">
+  const tiers = vramPresets()
+  const currentTier = tiers.find(matchesVramPreset)
+  const recommended = recommendedVramPresetId()
+  const tierButtons = tiers.map(item => `<button type="button" class="seg-btn" role="radio" id="graphics-${item.id}"
+    data-action="graphics-preset" data-profile="${item.id}" title="${tx(item.hint)}" aria-checked="${item === currentTier}"
+    tabindex="${item === (currentTier ?? tiers.find(tier => tier.id === recommended) ?? tiers[1]) ? 0 : -1}"${pending ? ' disabled' : ''}>${tx(item.label)}${item.id === recommended ? ' ★' : ''}</button>`).join('')
+  const showUndo = history?.undo && (!history.undo.launch.console || history.id?.startsWith('vram-'))
+  return `<div class="setting-row" data-row-key="vram-preset">
+    <div class="setting-info">
+      <span class="setting-label">${tx('VRAM preset')}</span>
+      <span class="setting-desc">${tx("Pick your GPU's VRAM. Applies safe memory and graphics defaults for this PC.")}</span>
+    </div>
+    <div class="setting-control-cell">
+      ${showUndo ? `<button type="button" class="btn sm" data-action="undo-preset">${tx('Undo')}</button>` : ''}
+      <div class="segmented" role="radiogroup" aria-label="${tx('VRAM preset')}">${tierButtons}</div>
+    </div></div>
+    <div class="setting-row" data-row-key="preset">
     <div class="setting-info"><span class="setting-label">${tx('Quality preset')}</span></div>
     <div class="setting-control-cell">
-      ${history?.undo && !history.undo.launch.console ? `<button type="button" class="btn sm" data-action="undo-preset">${tx('Undo')}</button>` : ''}
-      <button class="revert-btn" data-action="graphics-preset" data-profile="balanced"${pending ? ' disabled' : ''}>${tx('Default')}</button>
+      <button type="button" class="revert-btn" data-action="graphics-preset" data-profile="balanced" title="${tx('Reset to default')}"${pending ? ' disabled' : ''}>${icons.revert}</button>
       <div class="segmented" role="radiogroup" aria-label="${tx('Quality preset')}">${buttons}</div>
     </div></div>`
 }

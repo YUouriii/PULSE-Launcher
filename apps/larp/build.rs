@@ -39,6 +39,53 @@ fn main() {
     }
     replacements();
     build_id();
+    icon();
+}
+
+/// Embeds the game's icon (`game.ico`, beside this manifest; source art in
+/// `game-icon.png`) as the executable icon, so the taskbar button and its
+/// preview show the game instead of the generic Windows application icon.
+/// Best effort: without rc.exe the build warns and ships without it.
+fn icon() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows")
+        || std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc")
+        || std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() != Ok("x86_64")
+    {
+        return;
+    }
+    let ico = Path::new(env!("CARGO_MANIFEST_DIR")).join("game.ico");
+    println!("cargo:rerun-if-changed={}", ico.display());
+    let Some(rc) = rc_exe() else {
+        println!("cargo:warning=pulse.exe icon skipped: rc.exe not found");
+        return;
+    };
+    let out = PathBuf::from(std::env::var("OUT_DIR").expect("Cargo sets OUT_DIR")).join("pulse.res");
+    let script = out.with_extension("rc");
+    // Forward slashes: rc.exe reads backslash escapes inside the quoted path.
+    let ico = ico.display().to_string().replace('\\', "/");
+    if std::fs::write(&script, format!("1 ICON \"{ico}\"\r\n")).is_err() {
+        println!("cargo:warning=pulse.exe icon skipped: cannot write the resource script");
+        return;
+    }
+    match Command::new(rc).arg("/fo").arg(&out).arg(&script).status() {
+        Ok(status) if status.success() => {
+            println!("cargo:rustc-link-arg-bins={}", out.display());
+        }
+        _ => println!("cargo:warning=pulse.exe icon skipped: rc.exe failed"),
+    }
+}
+
+fn rc_exe() -> Option<PathBuf> {
+    let kits = Path::new(r"C:\Program Files (x86)\Windows Kits\10\bin");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(kits)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|version| version.path().join("x64").join("rc.exe"))
+        .filter(|exe| exe.is_file())
+        .collect();
+    found.sort();
+    found.pop()
 }
 
 /// Embeds `PULSE_BUILD_ID` (set by `scripts/build-release.ps1` to the commit

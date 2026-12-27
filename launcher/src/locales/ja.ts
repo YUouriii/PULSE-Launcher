@@ -1,6 +1,17 @@
 // Full Japanese (ja) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "VRAM preset": "VRAMプリセット",
+  "Reset for my PC": "自分のPC向けにリセット",
+  "Not for RTX 50 cards. They use the native DLSS path.": "RTX 50シリーズ向けではありません。ネイティブDLSSパスを使用します。",
+  "6 GB": "6 GB",
+  "8 GB": "8 GB",
+  "12 GB": "12 GB",
+  "12 GB+": "12 GB+",
+  "For 6 GB cards (e.g. RTX 3050/4060): capped VRAM and stream budgets, lower textures, no Ray Reconstruction, Frame Warp or Neural Rendering.": "6 GBカード（RTX 3050/4060など）向け: VRAMとストリーミングの予算を制限し、テクスチャを下げ、Ray Reconstruction・Frame Warp・Neural Renderingをオフにします。",
+  "For 8 GB cards: capped budgets with headroom for frame generation, textures one level down.": "8 GBカード向け: フレーム生成の余裕を残して予算を制限し、テクスチャを1段階下げます。",
+  "For 12 GB cards: automatic VRAM budgets, full textures, quality upscaling.": "12 GBカード向け: VRAM予算は自動、テクスチャはフル、画質優先のアップスケーリング。",
+  "For 12 GB and larger cards: automatic budgets, full textures and reflections, richest draw and density.": "12 GB以上のカード向け: 予算は自動、テクスチャと反射はフル、描画距離と密度は最大。",
   "shader-replace uses 9-bit tiles (build {0}). The selected vodka.exe is {1}. Mixing formats causes horizontal shadow striping and broken lighting. Use both from the same release.": "shader-replace は 9 ビットのタイルを使用します（ビルド {0}）。選択した vodka.exe は {1} です。形式が混在すると影に横縞が入り、照明が乱れます。両方とも同じリリースのものを使用してください。",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev vodka.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official vodka.exe from this release.": "shader-replace は 9 ビットのタイルを使用します（ビルド {0}）。このカスタム版または開発版の vodka.exe には一致するビルド ID がありません。v0.8.1 以前をベースにした場合、影に横縞が入ります。照明が乱れる場合はこのリリースの公式 vodka.exe に戻してください。",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev pulse.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official pulse.exe from this release.": "shader-replace は 9 ビットのタイルを使用します（ビルド {0}）。このカスタム版または開発版の pulse.exe には一致するビルド ID がありません。v0.8.1 以前をベースにした場合、影に横縞が入ります。照明が乱れる場合はこのリリースの公式 pulse.exe に戻してください。",

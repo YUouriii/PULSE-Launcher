@@ -12,7 +12,7 @@ registerHooks({
     return next(specifier === './controls' ? specifier + '.ts' : specifier, context)
   },
 })
-const { evaluateConfigFit, evaluateRamFit, fitHardware, fitSignature, trimEdits, presetAdvice, int8Advice, suggestInt8 } = await import('../src/budget.ts')
+const { evaluateConfigFit, evaluateRamFit, fitHardware, fitSignature, ramTrimActions, trimEdits, presetAdvice, int8Advice, suggestInt8 } = await import('../src/budget.ts')
 const cases = JSON.parse(readFileSync(new URL('budget-cases.json', import.meta.url)))
 const config = (launch = {}) => ({
   launch: { console: 'series-s', resolution: 'default', dlssPreset: 'default', dlssInt8: 'off', ...launch },
@@ -66,6 +66,22 @@ test('RAM estimate follows settings and judges against installed memory', () => 
   // Series X streams a larger pool than Series S.
   const x = evaluateRamFit(gpu(16 * 2 ** 30), config({ console: 'series-x' }), {})
   assert.ok(x.estimated_gb > plain.estimated_gb)
+})
+
+test('RAM trims reduce the estimate until it fits and skip pinned settings', () => {
+  const gpu = (ramBytes) => ({ arch: 'blackwell', vendorId: 0x10de, vramBytes: 8 * 2 ** 30, ramBytes })
+  const cfg = config()
+  const values = { ...stacked }
+  assert.equal(evaluateRamFit(gpu(12 * 2 ** 30), cfg, values).verdict, 'over')
+  const actions = ramTrimActions(gpu(12 * 2 ** 30), cfg, values)
+  assert.deepEqual(actions.map(a => a.key), ['neural_rendering', 'ray_reconstruction'])
+  const { apply, undo } = trimEdits(cfg, values, actions)
+  assert.notEqual(evaluateRamFit(gpu(12 * 2 ** 30), cfg, { ...values, ...apply.settings }).verdict, 'over')
+  assert.equal(undo.settings.neural_rendering, 'on')
+  assert.deepEqual(ramTrimActions(gpu(16 * 2 ** 30), cfg, values), [])
+  const pinned = { ...cfg, linux: { pins: { neural_rendering: 'on', ray_reconstruction: 'on' } } }
+  const pinnedActions = ramTrimActions(gpu(12 * 2 ** 30), pinned, values)
+  assert.ok(!pinnedActions.some(a => a.key === 'neural_rendering' || a.key === 'ray_reconstruction'))
 })
 
 test('trim and undo contain only affected controls and skip inactive features and pinned settings', () => {

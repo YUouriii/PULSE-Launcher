@@ -346,6 +346,24 @@ function getFieldDimState(key: string): { disabled: boolean; offHint?: string } 
       return { disabled: true, offHint: t('Choose DLSS, FSR or XeSS to adjust this.') }
     }
     if (isNrChild && !enabled) return { disabled: true, offHint: t('Turn on {0} first.', t('Neural Rendering')) }
+    if (key === 'neural_rendering') {
+      // DLSS 5 needs its runtime package: offer the install, not a dead toggle.
+      const nrId = state.hardware?.arch === 'blackwell' ? 'dlss-nr' : 'dlss-nr-compat'
+      const pkg = state.packages?.find(item => item.id === nrId)
+      if (pkg?.status === 'Missing') {
+        return { disabled: true, offHint: t('Install {0} to use this option.', t('Neural Rendering')) }
+      }
+    }
+  }
+  // INT8 and the MFG unlocker are the RTX 20/30/40 DLSS path. RTX 50 cards
+  // use the native stack, so they are not offered there; a saved choice can
+  // still be switched off. Cross-vendor upscalers stay optional elsewhere.
+  if (['blackwell', 'rtx50'].includes(state.hardware?.arch ?? '')) {
+    if (key === 'dlssInt8' && state.config.launch.dlssInt8 !== 'off') return { disabled: false }
+    if (key === 'useMfgUnlocker' && state.config.launch.useMfgUnlocker) return { disabled: false }
+    if (['dlssInt8', 'useMfgUnlocker', 'mfgUnlocker'].includes(key)) {
+      return { disabled: true, offHint: t('Not for RTX 50 cards. They use the native DLSS path.') }
+    }
   }
   if (!isNvidiaGpu() && ['dlssPreset', 'dlssInt8', 'ray_reconstruction', 'reflex', 'mfgUnlocker', 'useMfgUnlocker'].includes(key)) {
     return { disabled: true, offHint: t('DLSS needs an RTX card. FSR works on most GPUs.') }

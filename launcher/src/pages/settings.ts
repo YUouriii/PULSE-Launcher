@@ -153,6 +153,7 @@ function renderSettings(): string {
           <button type="button" class="btn sm" id="changed-filter" data-action="changed-filter" aria-pressed="${state.changedOnly}">
             ${tx('Show changed')} <b id="changed-count"></b>
           </button>
+          <button type="button" class="btn sm" data-action="reset-for-pc">${tx('Reset for my PC')}</button>
           <button type="button" class="btn sm ghost" id="reset-tab-btn" data-action="reset-tab">${tx('Reset section')}</button>
           <button type="button" class="btn sm ghost" id="reload-ini" data-action="reload-settings" hidden>${tx('Reload INI')}</button>
           <span class="sync-pill" id="settings-sync-pill" role="status"></span>

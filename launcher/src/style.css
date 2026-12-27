@@ -1785,8 +1785,15 @@ html[dir="rtl"] .console-empty {
 .revert-btn {
   visibility: hidden;
   opacity: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
   color: var(--fg-subtle);
-  transition: opacity var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+  transition: opacity var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease), border-color var(--dur) var(--ease);
 }
 
 .setting-row.is-modified:not(.is-dimmed) .revert-btn {
@@ -1796,6 +1803,8 @@ html[dir="rtl"] .console-empty {
 
 .revert-btn:hover:not(:disabled) {
   color: var(--fg);
+  background: var(--bg-raised);
+  border-color: var(--border);
 }
 
 .setting-row.is-path-row .setting-path-head {

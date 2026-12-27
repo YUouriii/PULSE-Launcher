@@ -1,5 +1,16 @@
 // Simplified Chinese launcher translations — originally contributed by @megumiss (PR #137).
 export default {
+  "VRAM preset": "VRAM 预设",
+  "Reset for my PC": "按我的电脑重置",
+  "Not for RTX 50 cards. They use the native DLSS path.": "不适用于 RTX 50 显卡。它们使用原生 DLSS 路径。",
+  "6 GB": "6 GB",
+  "8 GB": "8 GB",
+  "12 GB": "12 GB",
+  "12 GB+": "12 GB+",
+  "For 6 GB cards (e.g. RTX 3050/4060): capped VRAM and stream budgets, lower textures, no Ray Reconstruction, Frame Warp or Neural Rendering.": "适用于 6 GB 显卡（例如 RTX 3050/4060）：限制 VRAM 与流式传输预算，降低纹理质量，关闭 Ray Reconstruction、Frame Warp 和 Neural Rendering。",
+  "For 8 GB cards: capped budgets with headroom for frame generation, textures one level down.": "适用于 8 GB 显卡：限制预算并为帧生成留足余量，纹理降低一级。",
+  "For 12 GB cards: automatic VRAM budgets, full textures, quality upscaling.": "适用于 12 GB 显卡：VRAM 预算自动，纹理全量，质量超分。",
+  "For 12 GB and larger cards: automatic budgets, full textures and reflections, richest draw and density.": "适用于 12 GB 及以上显卡：预算自动，纹理与反射全量，绘制距离与密度最高。",
   "shader-replace uses 9-bit tiles (build {0}). The selected vodka.exe is {1}. Mixing formats causes horizontal shadow striping and broken lighting. Use both from the same release.": "shader-replace 使用 9 位图块（构建 {0}）。所选的 vodka.exe 为 {1}。混用格式会导致阴影出现横纹和光照异常。请使用同一发行版中的两者。",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev vodka.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official vodka.exe from this release.": "shader-replace 使用 9 位图块（构建 {0}）。此自定义或开发版 vodka.exe 缺少匹配的构建标记。基于 v0.8.1 或更早版本的程序会导致阴影出现横纹。如果光照异常，请还原本发行版的官方 vodka.exe。",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev pulse.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official pulse.exe from this release.": "shader-replace 使用 9 位图块（构建 {0}）。此自定义或开发版 pulse.exe 缺少匹配的构建标记。基于 v0.8.1 或更早版本的程序会导致阴影出现横纹。如果光照异常，请还原本发行版的官方 pulse.exe。",

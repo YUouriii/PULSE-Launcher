@@ -565,3 +565,98 @@ test('Graphics distinguishes queued, installing and manual DLSS and updates only
   s.runtimeAuto = { manages: () => false, queuedIds: [] }
   assert.match(s.renderDlssRuntimeCallouts(), /data-runtime="dlss"/)
 })
+
+test('VRAM presets recommend by card size, fit their tier and apply budgets', () => {
+  const drawChoices = new Set([...title.split('const DRAW_SCALE:')[1].split('];')[0]
+    .matchAll(/c\("([^"]+)"/g)].map(match => match[1]))
+  const densityChoices = new Set([...title.split('const DENSITY_SCALE:')[1].split('];')[0]
+    .matchAll(/c\("([^"]+)"/g)].map(match => match[1]))
+  for (const [id, gib, arch] of [['vram-6', 6, 'ampere'], ['vram-8', 8, 'blackwell'],
+    ['vram-12', 12, 'ampere'], ['vram-12plus', 16, 'blackwell']]) {
+    const app = fixture(arch)
+    app.hardware = { ...app.hardware, vramBytes: gib * 2 ** 30, ramBytes: 16 * 2 ** 30, displayWidth: 1920, displayHeight: 1080 }
+    app.packages = [{ id: 'streamline', status: 'Verified' }]
+    assert.equal(app.recommendedVramPresetId(), id, id + ' recommendation')
+    assert.equal(app.vramPresets().length, 4)
+    for (const preset of app.vramPresets()) {
+      assert.ok(drawChoices.has(preset.settings.draw_scale), preset.id + ' draw ' + preset.settings.draw_scale)
+      assert.ok(densityChoices.has(preset.settings.crowd_density), preset.id + ' crowd ' + preset.settings.crowd_density)
+      assert.ok(densityChoices.has(preset.settings.traffic_density), preset.id + ' traffic ' + preset.settings.traffic_density)
+    }
+    app.applyGraphicsPreset(id)
+    assert.equal(app.vramPresets().find(app.matchesVramPreset)?.id, id, id + ' matches after apply')
+    const fit = evaluateConfigFit(app.hardware, app.config, app.values)
+    assert.notEqual(fit.verdict, 'over', id + ' fit: ' + fit.verdict + ' est ' + fit.estimated_gb.toFixed(2) + ' of ' + fit.budget_gb.toFixed(2) + ' GB')
+    app.undoGraphicsPreset()
+    assert.equal(app.config.launch.cardBudget, undefined, id + ' undo cardBudget')
+    assert.equal(app.config.launch.streamBudget, undefined, id + ' undo streamBudget')
+  }
+  const app = fixture('ampere')
+  app.hardware = { ...app.hardware, vramBytes: 6 * 2 ** 30, ramBytes: 16 * 2 ** 30, displayWidth: 1920, displayHeight: 1080 }
+  app.packages = [{ id: 'streamline', status: 'Verified' }]
+  app.values.ray_reconstruction = 'on'
+  app.applyGraphicsPreset('vram-6')
+  assert.equal(app.config.launch.console, 'series-s')
+  assert.equal(app.config.launch.cardBudget, 5120)
+  assert.equal(app.config.launch.streamBudget, 1536)
+  assert.equal(app.config.launch.keptMipsMb, 128)
+  assert.equal(app.config.launch.dstorageCacheGb, 2)
+  assert.equal(app.config.launch.dlssPreset, 'K')
+  assert.equal(app.values.texture_detail, '2 levels down')
+  assert.equal(app.values.upscaler_mode, 'performance')
+  assert.equal(app.values.ray_reconstruction, 'off')
+  assert.equal(app.values.neural_rendering, 'off')
+  assert.equal(app.values.frame_warp, 'off')
+  assert.equal(app.values.frame_rate, '40')
+  // RTX 20/30 tiers add INT8 acceleration and the light DLSS preset;
+  // RTX 40/50 keep the player's own DLSS choices.
+  const legacy = fixture('ampere')
+  legacy.hardware = { ...legacy.hardware, vramBytes: 8 * 2 ** 30, ramBytes: 16 * 2 ** 30, displayWidth: 1920, displayHeight: 1080 }
+  legacy.packages = [{ id: 'streamline', status: 'Verified' }]
+  legacy.applyGraphicsPreset('vram-8')
+  assert.equal(legacy.config.launch.dlssInt8, 'auto-performance')
+  assert.equal(legacy.config.launch.dlssPreset, 'K')
+  assert.equal(legacy.config.launch.useMfgUnlocker, false)
+  legacy.undoGraphicsPreset()
+  assert.equal(legacy.config.launch.dlssInt8, 'off')
+  const modern = fixture('blackwell')
+  modern.hardware = { ...modern.hardware, vramBytes: 8 * 2 ** 30, ramBytes: 16 * 2 ** 30, displayWidth: 1920, displayHeight: 1080 }
+  modern.packages = [{ id: 'streamline', status: 'Verified' }]
+  modern.applyGraphicsPreset('vram-8')
+  assert.equal(modern.config.launch.dlssInt8, 'off')
+  assert.equal(modern.config.launch.dlssPreset, undefined)
+  // AMD cards get FSR settings and no NVIDIA-only launch fields.
+  const amd = fixture('rdna3')
+  amd.hardware = { ...amd.hardware, vramBytes: 6 * 2 ** 30, ramBytes: 16 * 2 ** 30, displayWidth: 1920, displayHeight: 1080 }
+  amd.packages = [{ id: 'streamline', status: 'Verified' }]
+  amd.applyGraphicsPreset('vram-6')
+  assert.equal(amd.values.upscaler, 'fsr')
+  assert.equal(amd.config.launch.dlssPreset, undefined)
+  assert.equal(amd.config.launch.cardBudget, 5120)
+})
+
+test('Reset for my PC defaults all settings, then applies the card tier, undoably', () => {
+  const app = fixture('ampere')
+  app.hardware = { ...app.hardware, vramBytes: 8 * 2 ** 30, ramBytes: 16 * 2 ** 30, displayWidth: 1920, displayHeight: 1080 }
+  app.packages = [{ id: 'streamline', status: 'Verified' }]
+  app.definitions = new Map(['frame_rate', 'texture_detail', 'ray_reconstruction', 'motion_blur']
+    .map(key => [key, { key }]))
+  app.values.texture_detail = 'full'
+  app.values.ray_reconstruction = 'on'
+  app.config.launch.cardBudget = 9999
+  app.config.launch.dlssPreset = 'M'
+  app.applySpecsReset()
+  const batch = app.writes.at(-1)
+  assert.equal(batch.frame_rate, 'default')
+  assert.equal(batch.motion_blur, 'default')
+  assert.equal(batch.texture_detail, '1 level down')
+  assert.equal(app.settingValue('frame_rate'), 'default')
+  assert.equal(app.config.launch.cardBudget, 6656)
+  assert.equal(app.config.launch.dlssInt8, 'auto-performance')
+  assert.equal(app.config.launch.dlssPreset, 'K')
+  app.undoGraphicsPreset()
+  assert.equal(app.values.frame_rate, '40')
+  assert.equal(app.values.motion_blur, 'on')
+  assert.equal(app.config.launch.cardBudget, 9999)
+  assert.equal(app.config.launch.dlssPreset, 'M')
+})

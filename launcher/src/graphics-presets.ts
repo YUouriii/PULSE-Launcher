@@ -228,6 +228,82 @@ export function graphicsPresets() {
   })]
 }
 
+// VRAM tiers: one click per card size. Each caps the launch memory budgets
+// (card, stream pool, kept mips, DirectStorage cache) and pairs them with
+// settings the fit model in budget.ts keeps inside that card. The 6 GB tier
+// also drops the extras a small card pays most for: Series X itself, Ray
+// Reconstruction (slow on RTX 20/30 and a lighting risk there), Frame Warp
+// and Neural Rendering. Frame generation stays at the smart 2x choice.
+const vramTiers = [
+  { id: 'vram-6', label: '6 GB', hint: 'For 6 GB cards (e.g. RTX 3050/4060): capped VRAM and stream budgets, lower textures, no Ray Reconstruction, Frame Warp or Neural Rendering.',
+    launch: { console: 'series-s', cardBudget: 5120, streamBudget: 1536, keptMipsMb: 128, dstorageCacheGb: 2, dlssPreset: 'K' },
+    mode: 'performance', texture: '2 levels down', sharpness: 'soft', reflections: 'off', draw: '70%', density: '50%',
+    extra: { ray_reconstruction: 'off', neural_rendering: 'off', frame_warp: 'off' } },
+  { id: 'vram-8', label: '8 GB', hint: 'For 8 GB cards: capped budgets with headroom for frame generation, textures one level down.',
+    launch: { cardBudget: 6656, streamBudget: 2560, keptMipsMb: 192, dstorageCacheGb: 4 },
+    mode: 'balanced', texture: '1 level down', sharpness: 'sharp', reflections: 'off', draw: '80%', density: '65%',
+    extra: {} },
+  { id: 'vram-12', label: '12 GB', hint: 'For 12 GB cards: automatic VRAM budgets, full textures, quality upscaling.',
+    launch: { cardBudget: null, streamBudget: null, keptMipsMb: null, dstorageCacheGb: 6 },
+    mode: 'quality', texture: 'full', sharpness: 'sharp', reflections: 'off', draw: '90%', density: '75%',
+    extra: {} },
+  { id: 'vram-12plus', label: '12 GB+', hint: 'For 12 GB and larger cards: automatic budgets, full textures and reflections, richest draw and density.',
+    launch: { cardBudget: null, streamBudget: null, keptMipsMb: null, dstorageCacheGb: null },
+    mode: 'quality', texture: 'full', sharpness: 'sharp', reflections: 'on', draw: '100%', density: '85%',
+    extra: {} },
+] as const
+
+export function vramPresets() {
+  const nvidia = isNvidiaGpu()
+  const fg = smartFrameGeneration()
+  const pins = presetOverrides()
+  // Generation matters as much as size. RTX 20/30 (Turing/Ampere) run the
+  // transformer DLSS presets and standard Ray Reconstruction slowly, so
+  // their tiers use the light K preset and INT8 acceleration instead of
+  // the MFG unlocker. RTX 40/50 keep the player's choices. Non-NVIDIA
+  // cards (AMD RX 6000/7000/9000, Intel Arc) never get NVIDIA-only fields.
+  const arch = state.hardware?.arch ?? 'unknown'
+  const legacyNvidia = nvidia && (arch === 'turing' || arch === 'ampere')
+  return vramTiers.map(tier => {
+    const settings: Values = {
+      ...fg.settings, ...tier.extra,
+      upscaler: nvidia ? 'dlss' : 'fsr', upscaler_mode: tier.mode,
+      texture_detail: tier.texture, texture_sharpness: tier.sharpness,
+      full_reflections: tier.reflections, draw_scale: tier.draw, lod_scale: 'default',
+      crowd_density: tier.density, traffic_density: tier.density,
+    }
+    for (const key of pins) delete settings[key]
+    const launch: Partial<LaunchOptions> = { ...fg.launch, ...tier.launch }
+    if (!nvidia) {
+      delete launch.dlssPreset
+      delete launch.dlssInt8
+    } else if (legacyNvidia) {
+      launch.dlssPreset = 'K'
+      if (tier.id !== 'vram-6') {
+        launch.dlssInt8 = tier.id === 'vram-8' ? 'auto-performance' : 'auto-precision'
+        launch.useMfgUnlocker = false
+      }
+    }
+    return { id: tier.id, label: tier.label, hint: tier.hint, launch, settings }
+  })
+}
+
+export function recommendedVramPresetId(): string | undefined {
+  const bytes = state.hardware?.vramBytes
+  if (!bytes || bytes <= 0) return undefined
+  const gib = bytes / 2 ** 30
+  return gib < 7 ? 'vram-6' : gib < 10 ? 'vram-8' : gib < 14 ? 'vram-12' : 'vram-12plus'
+}
+
+export function matchesVramPreset(preset: ReturnType<typeof vramPresets>[number]): boolean {
+  if (state.hardwarePending) return false
+  const launchOk = Object.entries(preset.launch).every(([key, value]) =>
+    state.config.launch[key as keyof LaunchOptions] === value)
+  const settingsOk = Object.entries(preset.settings).every(([key, value]) =>
+    key === 'frame_generation' || key === 'frame_generator' || settingValue(key) === value)
+  return launchOk && settingsOk
+}
+
 // Frame generation is independently adjustable and runtime availability can change.
 export function matchesPreset({ settings }: GraphicsPreset): boolean {
   return !state.hardwarePending &&
@@ -249,8 +325,9 @@ export function applyPreset({ launch, settings }: GraphicsPreset, label?: string
 }
 
 export function applyPresetSettings(settings: Values, label?: string): Promise<void> {
-  if (!Object.keys(settings).length) return Promise.resolve()
-  for (const [key, value] of Object.entries(settings)) {
+  const entries = Object.entries(settings).filter(([key]) => !state.definitions.get(key)?.launchOnly)
+  if (!entries.length) return Promise.resolve()
+  for (const [key, value] of entries) {
     state.pendingSettingWrites[key] = value
     if (value === 'default') delete state.values[key]
     else state.values[key] = value
@@ -332,8 +409,31 @@ export function applyConsoleProfile(id: string): void {
   if (replaced) beforePro = { profile: state.config.activeProfile, dataDir: state.config.paths.dataDir, settings: replaced }
 }
 
+// One click back to the defaults for this PC: every title setting and the
+// memory/DLSS launch options go to their defaults, then the recommended
+// VRAM tier for the detected card is applied on top. Undo restores all of it.
+export function specsReset(): GraphicsPreset {
+  const tier = vramPresets().find(item => item.id === recommendedVramPresetId())
+  const pins: string[] = presetOverrides()
+  const settings: Values = {}
+  for (const [key, def] of state.definitions.entries()) {
+    if (!pins.includes(key) && !def.launchOnly) settings[key] = 'default'
+  }
+  if (tier) Object.assign(settings, tier.settings)
+  const launch: Partial<LaunchOptions> = {
+    cardBudget: null, streamBudget: null, keptMipsMb: null, dstorageCacheGb: null,
+    dlssPreset: 'default', dlssInt8: 'off', useMfgUnlocker: false,
+  }
+  if (tier) Object.assign(launch, tier.launch)
+  return { launch, settings }
+}
+
+export function applySpecsReset(): void {
+  applyWithUndo(specsReset(), t('Reset for my PC'), 'vram-reset')
+}
+
 export function applyGraphicsPreset(id: string): void {
-  const preset = graphicsPresets().find(item => item.id === id)
+  const preset = graphicsPresets().find(item => item.id === id) ?? vramPresets().find(item => item.id === id)
   if (preset) applyWithUndo(preset, t(preset.label), id)
 }
 

@@ -1,5 +1,16 @@
 // English keys are also the fallback strings used by the launcher.
 export default {
+  "VRAM preset": "Пресет VRAM",
+  "Reset for my PC": "Сбросить для моего ПК",
+  "Not for RTX 50 cards. They use the native DLSS path.": "Не для карт RTX 50. Они используют нативный путь DLSS.",
+  "6 GB": "6 GB",
+  "8 GB": "8 GB",
+  "12 GB": "12 GB",
+  "12 GB+": "12 GB+",
+  "For 6 GB cards (e.g. RTX 3050/4060): capped VRAM and stream budgets, lower textures, no Ray Reconstruction, Frame Warp or Neural Rendering.": "Для карт на 6 ГБ (например, RTX 3050/4060): ограниченные бюджеты VRAM и стриминга, пониженные текстуры, без Ray Reconstruction, Frame Warp и Neural Rendering.",
+  "For 8 GB cards: capped budgets with headroom for frame generation, textures one level down.": "Для карт на 8 ГБ: ограниченные бюджеты с запасом под генерацию кадров, текстуры на уровень ниже.",
+  "For 12 GB cards: automatic VRAM budgets, full textures, quality upscaling.": "Для карт на 12 ГБ: автоматические бюджеты VRAM, полные текстуры, масштабирование качества.",
+  "For 12 GB and larger cards: automatic budgets, full textures and reflections, richest draw and density.": "Для карт от 12 ГБ: автоматические бюджеты, полные текстуры и отражения, максимальная дальность и плотность.",
   "shader-replace uses 9-bit tiles (build {0}). The selected vodka.exe is {1}. Mixing formats causes horizontal shadow striping and broken lighting. Use both from the same release.": "shader-replace использует 9-битные тайлы (сборка {0}). Выбранный vodka.exe — {1}. Смешение форматов вызывает горизонтальные полосы в тенях и ошибки освещения. Используйте файлы из одного выпуска.",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev vodka.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official vodka.exe from this release.": "shader-replace использует 9-битные тайлы (сборка {0}). У неофициального vodka.exe нет соответствующей метки сборки. Сборки на основе v0.8.1 и более старых версий вызывают горизонтальные полосы в тенях. При проблемах с освещением восстановите официальный vodka.exe из этого выпуска.",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev pulse.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official pulse.exe from this release.": "shader-replace использует 9-битные тайлы (сборка {0}). У неофициального pulse.exe нет соответствующей метки сборки. Сборки на основе v0.8.1 и более старых версий вызывают горизонтальные полосы в тенях. При проблемах с освещением восстановите официальный pulse.exe из этого выпуска.",

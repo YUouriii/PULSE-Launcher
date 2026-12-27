@@ -2958,6 +2958,7 @@ pub(crate) fn bulk_building() -> bool {
 
 pub(crate) use make::{
     avail_memory_headroom, drawn_preload_floor, memory_freed, recovering_preloads, resample_drawn_preloads,
+    started_workers,
 };
 pub use make::with_render_phase_preloads;
 

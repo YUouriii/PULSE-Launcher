@@ -1,6 +1,17 @@
 // Full Korean (ko) launcher translations for VODKA.
 // English source text is the fallback and the lookup key. Keep numbered placeholders ({0}, {1}, ...) intact.
 export default {
+  "VRAM preset": "VRAM 프리셋",
+  "Reset for my PC": "내 PC 맞춤 초기화",
+  "Not for RTX 50 cards. They use the native DLSS path.": "RTX 50 카드용이 아닙니다. 네이티브 DLSS 경로를 사용합니다.",
+  "6 GB": "6 GB",
+  "8 GB": "8 GB",
+  "12 GB": "12 GB",
+  "12 GB+": "12 GB+",
+  "For 6 GB cards (e.g. RTX 3050/4060): capped VRAM and stream budgets, lower textures, no Ray Reconstruction, Frame Warp or Neural Rendering.": "6 GB 카드(RTX 3050/4060 등)용: VRAM 및 스트리밍 예산 제한, 텍스처 낮춤, Ray Reconstruction·Frame Warp·Neural Rendering 끔.",
+  "For 8 GB cards: capped budgets with headroom for frame generation, textures one level down.": "8 GB 카드용: 프레임 생성 여유를 둔 예산 제한, 텍스처 1단계 낮춤.",
+  "For 12 GB cards: automatic VRAM budgets, full textures, quality upscaling.": "12 GB 카드용: VRAM 예산 자동, 텍스처 전체, 품질 업스케일링.",
+  "For 12 GB and larger cards: automatic budgets, full textures and reflections, richest draw and density.": "12 GB 이상 카드용: 예산 자동, 텍스처 및 반사 전체, 그리기 거리와 밀도 최대.",
   "shader-replace uses 9-bit tiles (build {0}). The selected vodka.exe is {1}. Mixing formats causes horizontal shadow striping and broken lighting. Use both from the same release.": "shader-replace는 9비트 타일을 사용합니다(빌드 {0}). 선택한 vodka.exe는 {1}입니다. 형식을 혼용하면 그림자에 가로줄이 생기고 조명이 깨집니다. 같은 릴리스의 두 항목을 사용하세요.",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev vodka.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official vodka.exe from this release.": "shader-replace는 9비트 타일을 사용합니다(빌드 {0}). 이 사용자 지정 또는 개발용 vodka.exe에는 일치하는 빌드 ID가 없습니다. v0.8.1 이하를 기반으로 한 빌드는 그림자에 가로줄이 생깁니다. 조명이 이상하면 이 릴리스의 공식 vodka.exe를 복원하세요.",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev pulse.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official pulse.exe from this release.": "shader-replace는 9비트 타일을 사용합니다(빌드 {0}). 이 사용자 지정 또는 개발용 pulse.exe에는 일치하는 빌드 ID가 없습니다. v0.8.1 이하를 기반으로 한 빌드는 그림자에 가로줄이 생깁니다. 조명이 이상하면 이 릴리스의 공식 pulse.exe를 복원하세요.",

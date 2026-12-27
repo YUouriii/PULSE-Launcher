@@ -3574,9 +3574,11 @@ static NEWER_THIN_FUNCTIONS: Table<160> = Table(thin::table(true));
 mod thin;
 pub use thin::{
     background_phase_requested, enable_background_phase, enter_recording_task, set_stream_topology,
-    update_dstorage_pressure,
+    set_title_recording_threads, update_dstorage_pressure,
 };
-pub(crate) use thin::{DetileQueued, WorkerSlot, inline_compile, pack_owner, unpack_owner};
+pub(crate) use thin::{
+    DetileQueued, WorkerSlot, inline_compile, pack_owner, title_recording_threads, translator_count, unpack_owner,
+};
 
 /// Configured Windows priority of the list translators, without starting them.
 pub fn translator_priority() -> i32 {

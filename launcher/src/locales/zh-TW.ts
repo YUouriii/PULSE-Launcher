@@ -1,6 +1,17 @@
 // Traditional Chinese launcher translations.
 // Adapted from the Simplified Chinese catalog with OpenCC and Taiwan-specific wording.
 export default {
+  "VRAM preset": "VRAM 預設",
+  "Reset for my PC": "按我的電腦重置",
+  "Not for RTX 50 cards. They use the native DLSS path.": "不適用於 RTX 50 顯卡。它們使用原生 DLSS 路徑。",
+  "6 GB": "6 GB",
+  "8 GB": "8 GB",
+  "12 GB": "12 GB",
+  "12 GB+": "12 GB+",
+  "For 6 GB cards (e.g. RTX 3050/4060): capped VRAM and stream budgets, lower textures, no Ray Reconstruction, Frame Warp or Neural Rendering.": "適用於 6 GB 顯卡（例如 RTX 3050/4060）：限制 VRAM 與串流預算，降低材質品質，關閉 Ray Reconstruction、Frame Warp 與 Neural Rendering。",
+  "For 8 GB cards: capped budgets with headroom for frame generation, textures one level down.": "適用於 8 GB 顯卡：限制預算並為幀生成留足餘量，材質降低一級。",
+  "For 12 GB cards: automatic VRAM budgets, full textures, quality upscaling.": "適用於 12 GB 顯卡：VRAM 預算自動，材質全量，品質超分。",
+  "For 12 GB and larger cards: automatic budgets, full textures and reflections, richest draw and density.": "適用於 12 GB 以上顯卡：預算自動，材質與反射全量，繪製距離與密度最高。",
   "shader-replace uses 9-bit tiles (build {0}). The selected vodka.exe is {1}. Mixing formats causes horizontal shadow striping and broken lighting. Use both from the same release.": "shader-replace 使用 9 位元圖塊（組建 {0}）。所選的 vodka.exe 為 {1}。混用格式會導致陰影出現橫紋和光照異常。請使用同一發行版本中的兩者。",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev vodka.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official vodka.exe from this release.": "shader-replace 使用 9 位元圖塊（組建 {0}）。此自訂或開發版 vodka.exe 缺少相符的組建標記。以 v0.8.1 或更早版本為基礎的程式會導致陰影出現橫紋。若光照異常，請還原本發行版本的官方 vodka.exe。",
   "shader-replace uses 9-bit tiles (build {0}). This custom/dev pulse.exe has no matching stamp. Builds based on v0.8.1 or older cause horizontal shadow striping. If lighting looks wrong, restore the official pulse.exe from this release.": "shader-replace 使用 9 位元圖塊（組建 {0}）。此自訂或開發版 pulse.exe 缺少相符的組建標記。以 v0.8.1 或更早版本為基礎的程式會導致陰影出現橫紋。若光照異常，請還原本發行版本的官方 pulse.exe。",

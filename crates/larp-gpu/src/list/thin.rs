@@ -3349,6 +3349,23 @@ fn threads() -> usize {
     })
 }
 
+/// For the worker census: how many list translators this run uses.
+pub(crate) fn translator_count() -> usize {
+    threads()
+}
+
+/// The title's own recording threads, as set from the launcher side
+/// (`apps/larp` subrender setup); 0 until it reports. For the census.
+static TITLE_RECORDING: AtomicUsize = AtomicUsize::new(0);
+
+pub fn set_title_recording_threads(n: usize) {
+    TITLE_RECORDING.store(n, Relaxed);
+}
+
+pub(crate) fn title_recording_threads() -> usize {
+    TITLE_RECORDING.load(Relaxed)
+}
+
 #[cfg(test)]
 fn priority_for(asked: Option<&str>) -> i32 {
     PriorityMode::parse(asked).peak_priority()

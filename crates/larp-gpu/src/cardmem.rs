@@ -618,6 +618,24 @@ fn texture_heap_room() -> u64 {
 /// Frames between two [`summary`] lines (about half a minute at 30).
 const SUMMARY_FRAMES: u64 = 900;
 
+/// Whether the summary adds the RAM-by-owner line (`LARP_MEMORY_REPORT=1`):
+/// shadow snapshot buffers and windows outside buffers, and what the shader
+/// table keeps — the split the card line's gauges leave open. Opt-in, so a
+/// normal run's log is unchanged.
+fn memory_report_on(asked: Option<&str>) -> bool {
+    asked.map(str::trim).is_some_and(|v| {
+        v == "1"
+            || v.eq_ignore_ascii_case("on")
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+fn memory_report() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| memory_report_on(std::env::var("LARP_MEMORY_REPORT").ok().as_deref()))
+}
+
 // Adapted from readmet3xt-lab/Beer-by-Foxhound 8605958 (GPL-3.0-or-later).
 // Sample only for the periodic summary. Missing counters must not look like
 // zero headroom when a query is unsupported.
@@ -674,6 +692,21 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         crate::heaps::card_free_mb();
     let (slab_live, slab_kept) = crate::ownedslab::stats();
     let rt = crate::rt::memory();
+    // The worker census: our pools only (the title's threads and the
+    // one-purpose workers — relay, reaper, pacer — are not counted).
+    let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let thin_threads = crate::list::translator_count();
+    let (pipeline_steady, pipeline_hold) = crate::pipeline::started_workers();
+    let mips_workers = crate::mips::pool_workers(logical);
+    let tex_readers = crate::texevents::reader_count();
+    let workers_total = thin_threads + pipeline_steady + 3 * mips_workers + tex_readers;
+    let title_recording = crate::list::title_recording_threads();
+    // Ceiling, not a live count: named one-purpose `larp-*` thread spawns
+    // in the layer (recount with a grep for Builder::new().name("larp-"));
+    // several are conditional (submit-ahead, rr-convert, frame pacer,
+    // overlay) or startup-only (pipeline listings, probes).
+    const SINGLETON_WORKER_CEILING: usize = 32;
+    let workers_total_all = workers_total + title_recording;
     #[cfg(windows)]
     let [ram_mb, committed_mb, pc_ram_free_mb, pc_commit_free_mb] = host_memory_mb();
     #[cfg(not(windows))]
@@ -743,8 +776,57 @@ fn summary(level: u32, pool: u64, pool_budget: u64, refused: u64, f: Figures, in
         compacted_from_mb = mb(rt.compacted_from),
         compacted_to_mb = mb(rt.compacted_to),
         compactions_abandoned = rt.compactions_abandoned,
+        logical_cores = logical,
+        thin_translators = thin_threads,
+        pipeline_workers = pipeline_steady,
+        pipeline_workers_hold = pipeline_hold,
+        mips_pool_workers = mips_workers,
+        texevent_readers = tex_readers,
+        workers_total = workers_total,
+        title_recording_threads = title_recording,
+        singleton_workers_ceiling = SINGLETON_WORKER_CEILING,
+        workers_total_all = workers_total_all,
         "card memory summary"
     );
+    // One readable census on the first summary; the structured fields in
+    // the line above repeat the same counts for the scorecard.
+    static CENSUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !CENSUSED.swap(true, Relaxed) {
+        tracing::info!(
+            logical_cores = logical,
+            thin_translators = thin_threads,
+            pipeline_workers = pipeline_steady,
+            pipeline_workers_hold = pipeline_hold,
+            mips_pool_workers_per_stage = mips_workers,
+            texevent_readers = tex_readers,
+            workers_total_ours = workers_total,
+            title_recording_threads = title_recording,
+            singleton_workers_ceiling = SINGLETON_WORKER_CEILING,
+            workers_total_all = workers_total_all,
+            "worker census (our pools plus title recording threads; one-purpose workers are a ceiling count)"
+        );
+    }
+    // LARP_MEMORY_REPORT=1 adds the RAM-by-owner split: the snapshot buffers
+    // the shadow keeps for reuse, the windows outside buffers, and what the
+    // shader table never lets go. Counters shared with the diagnostics
+    // copystat's memory lines; only read while the report is on.
+    if memory_report() {
+        let copies = crate::shadow::memory();
+        let kept = crate::pipeline::kept();
+        tracing::info!(
+            copies_alive = copies[0],
+            copies_mb = mb(copies[1]),
+            windows_outside_buffers = copies[2],
+            windows_outside_mb = mb(copies[3]),
+            snapshots_kept = copies[4],
+            snapshots_mb = mb(copies[5]),
+            shader_containers = kept[0],
+            shader_containers_mb = mb(kept[1]),
+            shader_translations = kept[2],
+            shader_translations_mb = mb(kept[3]),
+            "memory report"
+        );
+    }
     // LARP_LOG_STREAM_PRESSURE=1 adds placement counters to the regular
     // pressure diagnostics without changing the pressure policy.
     #[cfg(feature = "diagnostics")]
@@ -1087,6 +1169,16 @@ pub(crate) fn line(a: &crate::hostmem::Account, kept: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_report_flag_is_opt_in() {
+        for on in ["1", "on", "ON", "true", "yes", " 1 "] {
+            assert!(memory_report_on(Some(on)), "{on:?} should enable the report");
+        }
+        for off in [None, Some(""), Some("0"), Some("off"), Some("false"), Some("no")] {
+            assert!(!memory_report_on(off), "{off:?} should keep the report off");
+        }
+    }
 
     #[test]
     fn pool_free_space_preserves_all_five_indices_and_saturates() {

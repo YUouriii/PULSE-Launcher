@@ -3670,6 +3670,7 @@ fn worker_count() -> (WorkerPlan, Option<usize>, Option<Fit>) {
     if !admission && asked.is_none() {
         plan = plan.fitted(fit.avail_phys);
     }
+    let _ = STARTED_WORKERS.set((plan.steady, plan.initial));
     tracing::info!(
         workers = plan.steady, while_held = plan.initial, logical,
         ram_gib = ?ram_gib, avail_phys_mb = ?fit.avail_phys.map(|b| b >> 20),
@@ -3688,6 +3689,14 @@ const WARM_BYTES_PER_WORKER: u64 = 1 << 29;
 /// workers leave. A warm start has next to none. After a driver update every
 /// blob is refused, so the first jobs of the pool already pass this.
 const WARM_UNCACHED_LIMIT: u64 = 8;
+
+/// The steady and menu-hold counts [`worker_count`] started, for the worker
+/// census; (0, 0) before it ran.
+static STARTED_WORKERS: OnceLock<(usize, usize)> = OnceLock::new();
+
+pub(crate) fn started_workers() -> (usize, usize) {
+    STARTED_WORKERS.get().copied().unwrap_or((0, 0))
+}
 
 /// The most workers a warm start may run: one per logical processor, at
 /// most 24. `None` keeps the pool as planned: the count was asked for, or the

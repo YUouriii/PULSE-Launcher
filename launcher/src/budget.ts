@@ -273,9 +273,40 @@ export function evaluateConfigFit(hw: Hardware | undefined, config: Config, sett
   return fit
 }
 
+// Settings trims that bring the RAM estimate down, cheapest loss first:
+// optional extras off, then lower textures, then frame generation. Each
+// step must measurably reduce the estimate; pinned keys are never touched.
+const ramTrimSteps = [
+  ['neural_rendering', 'off'], ['ray_reconstruction', 'off'], ['frame_warp', 'off'],
+  ['texture_detail', '1 level down'], ['texture_detail', '2 levels down'],
+  ['frame_generation', 'off'], ['upscaler_mode', 'performance'],
+] as const
+
+export function ramTrimActions(hw: Hardware | undefined, config: Config, settings: Values): TrimAction[] {
+  const actions: TrimAction[] = []
+  const values: Values = { ...settings }
+  let fit = evaluateRamFit(hw, config, values)
+  if (!fit || fit.verdict !== 'over') return actions
+  for (const [key, value] of ramTrimSteps) {
+    if (fit.verdict !== 'over') break
+    if (Object.hasOwn(config.linux?.pins ?? {}, key)) continue
+    if (values[key] === value) continue
+    const before = values[key]
+    values[key] = value
+    const next = evaluateRamFit(hw, config, values)
+    if (!next || next.estimated_gb >= fit.estimated_gb) {
+      if (before === undefined) delete values[key]
+      else values[key] = before
+      continue
+    }
+    actions.push({ key, value })
+    fit = next
+  }
+  return actions
+}
+
 // Capture only changed fields. A missing override is restored by a default write.
-export function trimEdits(config: Config, settings: Values, actions: TrimAction[]) {
-  const edit = () => ({ launch: {} as Partial<Pick<LaunchOptions, LaunchTrimKey>>, settings: {} as Values })
+export function trimEdits(config: Config, settings: Values, actions: TrimAction[]) {  const edit = () => ({ launch: {} as Partial<Pick<LaunchOptions, LaunchTrimKey>>, settings: {} as Values })
   const apply = edit(), undo = edit()
   for (const { key, value } of actions) {
     if (isLaunchTrim(key)) {

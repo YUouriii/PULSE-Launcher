@@ -2068,6 +2068,11 @@ fn texture_shards() -> &'static [Arc<Shard>] {
     })
 }
 
+/// For the worker census: texture-event reader threads actually started.
+pub(crate) fn reader_count() -> usize {
+    texture_shards().len()
+}
+
 struct Arena {
     buffer: ID3D12Resource,
     data: *mut u8,

@@ -118,6 +118,12 @@ test('all triggers use the recommended vendor stack and exclude optional and exp
   assert.deepEqual(s.ids('play'), ['agility', 'sdl', 'fsr', 'streamline', 'dlss-int8'].sort((a, b) =>
     s.packages.findIndex(p => p.id === a) - s.packages.findIndex(p => p.id === b)))
   s.config.launch.dlssInt8 = 'off'
+  // RTX 50 never wants INT8 or the unlocker: those are the 20/30/40 DLSS path.
+  s.hardware = { vendorId: 0x10de, arch: 'blackwell' }
+  s.config.launch.dlssInt8 = 'auto-performance'
+  Object.assign(s.values, { upscaler: 'default', frame_generation: '2x', neural_rendering: 'off' })
+  assert.deepEqual(s.ids('play'), ['agility', 'sdl', 'dlss', 'streamline'])
+  s.config.launch.dlssInt8 = 'off'
   Object.assign(s.values, { upscaler: 'default', frame_generation: '4x' })
   s.hardware = { vendorId: 0x1002, gpu: 'AMD Radeon RX 7900 XT' }
   assert.deepEqual(s.ids('play'), ['agility', 'sdl', 'fsr'])
